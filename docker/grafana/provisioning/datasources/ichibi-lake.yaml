@@ -1,0 +1,19 @@
+# Grafana data source for the ichibi-lake gateway's /grafana connector
+# (README §16). Loaded by the grafana service in compose.yaml
+# (COMPOSE_PROFILES=grafana); also usable as-is by any Grafana with the
+# simpod-json-datasource plugin installed. ${...} values come from the
+# Grafana container's environment.
+apiVersion: 1
+
+datasources:
+  - name: ichibi-lake
+    uid: ichibi-lake
+    type: simpod-json-datasource
+    access: proxy
+    url: ${ICHIBI_LAKE_GRAFANA_URL}
+    isDefault: true
+    editable: true
+    jsonData:
+      httpHeaderName1: x-api-key
+    secureJsonData:
+      httpHeaderValue1: ${ICHIBI_LAKE_GRAFANA_API_KEY}

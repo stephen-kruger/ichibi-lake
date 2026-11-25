@@ -41,6 +41,7 @@ import { initTableKeys, getTableKeys, setTableKeys, normaliseKeyList, assertKeys
 import { analyzeUserSql } from './sql-tables.js';
 import { retryOnConflict } from './conflict.js';
 import adminRouter from './rbac-api.js';
+import { createGrafanaRouter } from './grafana.js';
 import { createConsoleRouter, initConsole, loadSettingOverrides, publicBaseUrl } from './console/index.js';
 import { EXPORT_FORMATS, runExport, exportStats } from './export.js';
 import { httpMetricsMiddleware, renderMetrics } from './metrics.js';
@@ -338,31 +339,33 @@ app.get('/metrics', async (req, res) => {
  * Auth middleware: validates x-api-key against the RBAC user table.
  * Falls back to legacy API_KEYS env var set when RBAC is not configured.
  */
+// Resolves an API key to 'ok', 'invalid' or 'unconfigured'. Shared by the
+// middleware below and the Grafana connector (src/grafana.js).
+async function checkApiKey(providedKey) {
+    try {
+        if (await isValidApiKey(providedKey)) return 'ok';
+    } catch (_) {
+        // If RBAC query fails (e.g. tables not initialized yet), fall through
+    }
+    const validKeys = (process.env.API_KEYS || process.env.API_KEY || '').split(',').map(k => k.trim()).filter(Boolean);
+    if (validKeys.length === 0) return 'unconfigured';
+    return validKeys.includes(providedKey) ? 'ok' : 'invalid';
+}
+
 app.use(['/admin', '/graphql', '/query', '/kafka-sink', '/kafka-subscribe/:topicName', '/upload', '/upload/:tableName', '/tables', '/tables/:tableName', '/tables/:tableName/schema', '/tables/:tableName/blobs/:idValue/:blobColumn', '/blobs/:idValue/:blobColumn', '/tables/:tableName/blobs/:blobColumn', '/blobs/:blobColumn', '/tables/:tableName/records/:idValue', '/records/:idValue', '/graphs', '/graphs/:graphName', '/graphs/:graphName/query'], async (req, res, next) => {
     const providedKey = req.headers['x-api-key'];
     if (!providedKey) {
         return res.status(401).json({ error: 'Unauthorized: Missing x-api-key header' });
     }
 
-    try {
-        const rbacValid = await isValidApiKey(providedKey);
-        if (rbacValid) {
-            req.apiKey = providedKey;
-            return next();
-        }
-    } catch (_) {
-        // If RBAC query fails (e.g. tables not initialized yet), fall through
-    }
-
-    const validKeys = (process.env.API_KEYS || process.env.API_KEY || '').split(',').map(k => k.trim()).filter(Boolean);
-    if (validKeys.length > 0 && !validKeys.includes(providedKey)) {
-        console.error(`[Auth] 401 Unauthorized from ${req.ip}. Rejected x-api-key: ${providedKey?.slice(0, 20)}...`);
-        return res.status(401).json({ error: 'Unauthorized: Invalid x-api-key' });
-    }
-
-    if (validKeys.length > 0) {
+    const status = await checkApiKey(providedKey);
+    if (status === 'ok') {
         req.apiKey = providedKey;
         return next();
+    }
+    if (status === 'invalid') {
+        console.error(`[Auth] 401 Unauthorized from ${req.ip}. Rejected x-api-key: ${providedKey?.slice(0, 20)}...`);
+        return res.status(401).json({ error: 'Unauthorized: Invalid x-api-key' });
     }
 
     console.error(`[Auth] 401 Unauthorized from ${req.ip}. No valid API keys configured.`);
@@ -1899,6 +1902,42 @@ app.post('/tables/:tableName/import', async (req, res) => {
         if (file) fs.unlink(file).catch(() => {});
     }
 });
+
+// --- Grafana connector (JSON datasource API; see src/grafana.js) ---
+// Same keys, read-only guard and table ACLs as POST /query.
+async function readableTables(apiKey) {
+    const rows = await execute('SHOW TABLES');
+    const visible = [];
+    for (const name of [...new Set(rows.map(r => r.name))].filter(n => !isSystemTableName(n))) {
+        if (await checkReadAccess(name, apiKey)) visible.push(name);
+    }
+    return visible.sort();
+}
+
+app.use('/grafana', createGrafanaRouter({
+    authenticate: async (key) => (await checkApiKey(key)) === 'ok',
+    authorizeSql: async (sql, apiKey) => {
+        assertReadOnlySql(sql);
+        await authorizeUserSql(sql, apiKey);
+    },
+    listTables: readableTables,
+    tableColumns: async (tableName, apiKey) => {
+        assertSafeIdentifier(tableName, 'table');
+        await requireReadAccess(tableName, { apiKey });
+        const rows = await executeWithParams(
+            `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position`,
+            [tableName], [VARCHAR]
+        );
+        if (rows.length === 0) throw Object.assign(new Error(`Table "${tableName}" not found`), { statusCode: 404 });
+        return rows;
+    },
+    runSql: async (sql, { maxRows, signal }) => {
+        const rows = [];
+        const summary = await streamUserSql(sql, { maxRows, signal, onRows: (batch) => { for (const r of batch) rows.push(r); } });
+        return { ...summary, rows };
+    },
+    maxRows: queryMaxRows,
+}));
 
 // --- 4. Admin API (RBAC management) ---
 app.use('/admin', adminRouter);

@@ -13,7 +13,7 @@ info:
     The API key that creates a table automatically becomes an owner.
     ACLs can be retrieved and updated through dedicated management endpoints.
 
-    User-supplied SQL (POST /query, the GraphQL `sql` query) is read-only. Superusers may run any
+    User-supplied SQL (POST /query, the GraphQL `sql` query, the /grafana connector) is read-only. Superusers may run any
     read-only SQL; other keys may run a single SELECT over exactly the tables they can read (every
     referenced table is checked with the same RBAC/ACL rule as the table endpoints). Graph
     management and graph queries are superuser-only.
@@ -27,6 +27,12 @@ info:
     - **Optional Record ID**: `POST` methods without `{idValue}` automatically generate a random UUID and return it in the response.
     - **Arbitrary Metadata**: Any additional query parameters passed during `POST` (e.g., `?owner=sara&type=profile`) are automatically added as columns to the record at `/blobs/{blobColumn}`.
     - **Record Updates**: Use `PATCH` to update metadata for existing records using a JSON body.
+
+    ### Grafana
+    The `/grafana` endpoints implement the API of Grafana's JSON datasource plugin
+    (`simpod-json-datasource`, plus SimpleJSON's `/search` and `/annotations`), so Grafana can chart
+    lake tables. They accept the API key as `x-api-key`, a Bearer token, or the basic-auth password,
+    and apply the same read-only and table-scoped rules as `POST /query`.
 
     ### Graph Queries (SQL/PGQ)
     The gateway exposes the DuckDB [DuckPGQ](https://duckpgq.org/) community extension for
@@ -1735,6 +1741,98 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+
+  /grafana/:
+    get:
+      summary: Grafana connector - connection test
+      description: >-
+        Answers 200 for a valid API key; Grafana's "Save & test" calls it. The /grafana endpoints
+        implement the API of Grafana's JSON datasource plugin (simpod-json-datasource) and the older
+        SimpleJSON plugin. Besides x-api-key they accept the key as a Bearer token or as the
+        basic-auth password. See README section 16.
+      tags: [Grafana]
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: Key accepted
+        '401':
+          description: Missing or invalid key
+
+  /grafana/metrics:
+    post:
+      summary: Grafana connector - metric list
+      description: >-
+        "Raw SQL" plus every table the key can read, each with payload fields (time column, value
+        columns, series column, aggregate, format) for the query editor. Column choices come from
+        POST /grafana/metric-payload-options.
+      tags: [Grafana]
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: Metric definitions
+
+  /grafana/query:
+    post:
+      summary: Grafana connector - run panel queries
+      description: >-
+        Runs each non-hidden target and returns Grafana time series
+        (`{target, datapoints: [[value, epochMs]]}`) or tables (`{type: "table", columns, rows}`).
+        A target is either `__sql__` with `payload.sql`, or a table name with `payload.timeColumn`,
+        `valueColumns`, `metricColumn`, `aggregate` (avg|sum|min|max|count) and `format`
+        (time_series|table). SQL may use the macros $__timeFilter(col), $__timeFrom(), $__timeTo(),
+        $__unixEpochFilter(col), $__timeGroup(col, interval), $__timeGroupAlias(col, interval),
+        $__interval and $__interval_ms. Queries get the same read-only guard, table ACL check, row cap
+        (QUERY_MAX_ROWS) and timeout as POST /query. Errors return `{error, message}` with 400/403/404/504.
+      tags: [Grafana]
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                range:
+                  type: object
+                  properties:
+                    from: { type: string, format: date-time }
+                    to: { type: string, format: date-time }
+                intervalMs: { type: integer }
+                maxDataPoints: { type: integer }
+                targets:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      refId: { type: string }
+                      target: { type: string, example: __sql__ }
+                      hide: { type: boolean }
+                      payload: { type: object }
+      responses:
+        '200':
+          description: Time series and/or tables
+        '400':
+          description: Bad query (unknown macro, no time column, invalid identifier)
+        '403':
+          description: Not read-only, or no read permission for a table
+
+  /grafana/variable:
+    post:
+      summary: Grafana connector - variable values
+      description: >-
+        `payload.target` (or `payload.sql`) is SQL whose first column (or `__text` / `__value`
+        columns) gives the values; with no SQL, the readable tables. Also available in SimpleJSON form
+        as POST /grafana/search, alongside POST /grafana/annotations (columns time, timeEnd, title,
+        text, tags). POST /grafana/tag-keys and /grafana/tag-values return empty lists.
+      tags: [Grafana]
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: '[{__text, __value}]'
 
   /graphs:
     get:

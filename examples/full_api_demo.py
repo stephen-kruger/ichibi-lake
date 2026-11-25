@@ -130,6 +130,31 @@ def run_demo():
     )
     print(f"POST /kafka-sink: {resp.status_code}")
 
+    # --- 11. Grafana Connector ---
+    # The same calls Grafana's JSON datasource makes (README §16). A table
+    # panel over the demo table; time series need a timestamp column.
+    print_section("Grafana Connector")
+    resp = requests.get(f"{BASE_URL}/grafana", headers=HEADERS)
+    print(f"GET /grafana (Save & test): {resp.status_code}")
+    grafana_query = {
+        "range": {"from": "2000-01-01T00:00:00Z", "to": "2100-01-01T00:00:00Z"},
+        "targets": [{
+            "refId": "A",
+            "target": "__sql__",
+            "payload": {
+                "sql": f"SELECT type, AVG(rating) AS avg_rating FROM {table_name} GROUP BY 1 ORDER BY 1",
+                "format": "table",
+            },
+        }],
+    }
+    resp = requests.post(f"{BASE_URL}/grafana/query", headers=HEADERS, json=grafana_query)
+    print(f"POST /grafana/query: {resp.status_code}")
+    if resp.status_code == 200:
+        table = resp.json()[0]
+        print(f" - columns: {[c['text'] for c in table['columns']]}")
+        for row in table['rows']:
+            print(f" - {row}")
+
     print_section("Demo Completed")
 
 if __name__ == "__main__":

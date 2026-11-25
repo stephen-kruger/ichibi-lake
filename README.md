@@ -2,7 +2,7 @@
 
 ![ichibi-lake](graphics/ichibi-lake-2.jpg "iChibi Lake")
 
-A feature-rich DuckDB-based data lake gateway with REST API, blob storage, schema evolution, Kafka integration, GraphQL, graph (PGQ) query support, role-based access control and a built-in admin console (data browser, retention/pruning, settings) — ready for AI/ML data pipelines.
+A feature-rich DuckDB-based data lake gateway with REST API, blob storage, schema evolution, Kafka integration, GraphQL, graph (PGQ) query support, a Grafana connector, role-based access control and a built-in admin console (data browser, retention/pruning, settings) — ready for AI/ML data pipelines.
 
 ---
 
@@ -70,6 +70,13 @@ A feature-rich DuckDB-based data lake gateway with REST API, blob storage, schem
   - [14.2 Prometheus Metrics](#142-prometheus-metrics)
   - [14.3 Result Size Limits](#143-result-size-limits)
 - [15. Testing](#15-testing)
+- [16. Grafana](#16-grafana)
+  - [16.1 Connecting Grafana](#161-connecting-grafana)
+  - [16.2 Building Panels](#162-building-panels)
+  - [16.3 Macros](#163-macros)
+  - [16.4 Variables & Annotations](#164-variables--annotations)
+  - [16.5 Bundled Grafana (Compose Profile)](#165-bundled-grafana-compose-profile)
+  - [16.6 Troubleshooting](#166-troubleshooting)
 
 ---
 
@@ -90,6 +97,8 @@ Once running:
 | REST API / Swagger UI | [http://localhost:3333](http://localhost:3333) |
 | Admin console | [http://localhost:3333/console](http://localhost:3333/console) (see [§13](#13-admin-console)) |
 | OpenAPI spec | [http://localhost:3333/swagger.yaml](http://localhost:3333/swagger.yaml) |
+| Grafana connector | [http://localhost:3333/grafana](http://localhost:3333/grafana) (see [§16](#16-grafana)) |
+| Grafana (optional, `--profile grafana`) | [http://localhost:3001](http://localhost:3001) (see [§16.5](#165-bundled-grafana-compose-profile)) |
 
 Default API key for development:
 
@@ -116,6 +125,7 @@ ichibi-lake is a Node.js gateway that wraps a **DuckDB** in-memory instance back
 
 ```
 Client → REST/GraphQL ──┐
+Grafana → /grafana ─────┤
 Browser → /console ─────┼─► ichibi-lake gateway ─► DuckDB (DuckLake) ─► Parquet files (disk or s3://)
                         │          │                       └── PostgreSQL (metadata + inlined rows)
                         │          ├── Kafka (sink / SSE / consumer)
@@ -205,7 +215,7 @@ Filesystem BLOBs always use a **local (or mounted) directory**, also when the la
 
 ### 3.5 SQL Enforcement
 
-User-supplied SQL (`POST /query`, the GraphQL `sql` resolver, and the graph endpoints `POST /graphs`, `DELETE /graphs/:name`, `POST /graphs/:name/query`) is locked down in layers:
+User-supplied SQL (`POST /query`, the GraphQL `sql` resolver, the [Grafana connector](#16-grafana) `/grafana`, and the graph endpoints `POST /graphs`, `DELETE /graphs/:name`, `POST /graphs/:name/query`) is locked down in layers:
 
 1. **Table-scoped for non-superusers.** Superuser keys (the RBAC `superuser` role, or any `API_KEYS` key when RBAC is not configured) may run any read-only SQL. Every other key (writers, readers, ACL-only keys) may run SQL on exactly the tables it can read: the gateway parses the query with DuckDB's own parser (`json_serialize_sql`), collects every table it references (FROM, JOINs, subqueries in any clause, CTEs, set operations, `DESCRIBE`/`SUMMARIZE`) and checks each one with the same RBAC-then-ACL rule as `GET /tables/:name`. Any denied table fails the whole query with HTTP 403 naming it, before anything runs (so NDJSON streams never start). CTE names are resolved the way DuckDB binds them: `WITH secret AS (SELECT * FROM allowed) SELECT * FROM secret` reads only `allowed`, while `WITH secret AS (SELECT * FROM secret) ...` reads the real table `secret`. For non-superusers the parser also rejects, failing closed:
    - anything but a single `SELECT` statement (multiple statements: 400; writes, `EXPLAIN`, `SET`, `PIVOT` statements: 403);
@@ -231,7 +241,7 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `USER_QUERY_CONCURRENCY` | `4` | Max concurrent user SQL / graph queries. Also editable live in the console. |
 | `USER_QUERY_TIMEOUT_MS` | `30000` | Timeout for user SQL / graph queries (ms), including JSON `POST /query`. Also editable live in the console. |
 | `USER_QUERY_STREAM_TIMEOUT_MS` | `300000` | Timeout for a whole NDJSON `POST /query` response, transfer included (ms). Also editable live in the console. |
-| `QUERY_MAX_ROWS` | `100000` | Row cap for JSON `POST /query` responses; larger results are truncated and flagged. Also editable live in the console. |
+| `QUERY_MAX_ROWS` | `100000` | Row cap for JSON `POST /query` responses and for each `/grafana` query; larger results are truncated and flagged. Also editable live in the console. |
 | `QUERY_STREAM_MAX_ROWS` | `10000000` | Row cap for NDJSON `POST /query` responses. Also editable live in the console. |
 | `EXPORT_MAX_ROWS` | `5000000` | Row cap for `GET /tables/:tableName/export`. Also editable live in the console. |
 | `EXPORT_CONCURRENCY` | `2` | Table exports allowed at once; further requests get HTTP 429. Also editable live in the console. |
@@ -275,6 +285,10 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `KAFKA_LOG_RETENTION_BYTES` | `1073741824` | Kafka log retention in bytes per partition |
 | `KAFKA_LOG_SEGMENT_BYTES` | `268435456` | Kafka segment size before roll |
 | `KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS` | `60000` | Kafka retention check interval |
+| `GRAFANA_API_KEY` | *(development key)* | Gateway API key the bundled Grafana queries with (`grafana` profile, [§16.5](#165-bundled-grafana-compose-profile)); use a `reader` key |
+| `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / `change-me-grafana` | Bundled Grafana's admin login, applied when its data volume is first created |
+| `GRAFANA_PORT` / `GRAFANA_BIND_ADDRESS` | `3001` / `127.0.0.1` | Host port and interface of the bundled Grafana UI |
+| `GRAFANA_IMAGE` | `grafana/grafana:12.2.0` | Grafana image for the `grafana` profile |
 
 ### 3.9 Admin Console
 
@@ -1572,6 +1586,7 @@ Useful alerts: `ichibi_user_query_queued > 0` for several minutes (raise `USER_Q
 | `GET /tables/:tableName` | `?limit=` (default 50) | — | Whole page in memory; keep pages small |
 | `POST /query` (JSON) | `QUERY_MAX_ROWS` (100,000) | `USER_QUERY_TIMEOUT_MS` (30 s) | Up to the cap in memory |
 | `POST /query` (NDJSON) | `QUERY_STREAM_MAX_ROWS` (10,000,000) | `USER_QUERY_STREAM_TIMEOUT_MS` (5 min, whole transfer) | ~one chunk (measured: ~30 MB extra RSS whether 100 MB or 1 GB is streamed) |
+| `/grafana` queries (each panel target) | `QUERY_MAX_ROWS` (100,000) | `USER_QUERY_TIMEOUT_MS` (30 s) | Up to the cap in memory |
 | `GET /tables/:tableName/export` (CSV/NDJSON) | `EXPORT_MAX_ROWS` (5,000,000) | `EXPORT_TIMEOUT_MS` (10 min) | ~one chunk, no temp files |
 | `GET /tables/:tableName/export` (Parquet) | `EXPORT_MAX_ROWS` | `EXPORT_TIMEOUT_MS` | ~one read buffer; one temp file per export in `EXPORT_TMP_DIR` |
 | Console multi-table ZIP export | `EXPORT_MAX_ROWS` per table | `EXPORT_TIMEOUT_MS` per table | ~one chunk; Parquet: one temp file at a time |
@@ -1582,12 +1597,13 @@ Every cap reports truncation (`truncated` / trailer line / `X-Export-Truncated`)
 
 ```sh
 npm test                       # Run all suites, including RBAC and console (requires Docker: app, db, kafka)
-npm run test:unit              # Unit tests only (schema evolution, graph DDL, topic filter, ORDER BY, PGQ grammar, console, SQL guard, SQL table extraction, storage, import, ingest modes)
+npm run test:unit              # Unit tests only (schema evolution, graph DDL, topic filter, ORDER BY, PGQ grammar, console, Grafana connector, SQL guard, SQL table extraction, storage, import, ingest modes)
 npm run test:graphs-unit       # Graph DDL generation unit tests (no Docker needed)
 npm run test:pgq-grammar       # DuckDB 2.0 SQL/PGQ grammar opt-in tests (no Docker needed)
 npm run test:console-unit      # Admin console auth, settings, data browser, pruning and cron unit tests (no Docker needed)
 npm run test:ai                # Ask AI: parameters, settings, table selection, worked examples, chart specs and the connection test against a mock model API (no Docker needed)
 npm run test:chart             # Result charts: automatic chart choice, spec fixes and data shaping (no Docker needed)
+npm run test:grafana           # Grafana connector: macros, time series/table shaping and the /grafana API (no Docker needed)
 npm run test:dates             # Browser-local DATE/TIMESTAMP display: parsing, offsets and locale formatting (no Docker needed)
 npm run test:sql-guard         # Read-only / introspection guard for user-supplied SQL (no Docker needed)
 npm run test:sql-tables        # Table extraction for table-scoped SQL, against DuckDB's parser (no Docker needed)
@@ -1617,3 +1633,132 @@ npm run test:stress            # Stress test (customize via env vars)
 Integration tests expect the Docker stack to be running, and read the API keys and port from `docker/.env`. To target another deployment, set `BASE_URL`, `API_KEY` (a superuser key) and optionally `ALT_API_KEY`. The console suite creates a temporary admin with `docker exec` in the container named by `CONSOLE_CONTAINER` (default `ichibi-lake`) and deletes it afterwards; alternatively set `CONSOLE_ADMIN_USER` / `CONSOLE_ADMIN_PASSWORD` to use an existing login.
 
 The import suite (`test/test-import.js`) runs its object-storage cases only when it can upload test files itself: set `TEST_S3_ENDPOINT` (host-reachable, e.g. `http://localhost:9000` for the bundled MinIO), `TEST_S3_ACCESS_KEY`, `TEST_S3_SECRET_KEY` and optionally `TEST_S3_BUCKET` (default `ichibi-lake`), and run the gateway with `IMPORT_ALLOWED_SOURCES` containing `s3://<bucket>/import-allowed/` (or set `TEST_S3_ALLOWED` to your allow-listed prefix). Set `IMPORT_MAX_MB` to the gateway's value (at most 64) to also test the streamed size limit.
+
+---
+
+## 16. Grafana
+
+The gateway includes a Grafana connector at `/grafana`. To try it without setting up Grafana yourself, start the bundled one ([§16.5](#165-bundled-grafana-compose-profile)).
+
+The connector implements the HTTP API of Grafana's **JSON** datasource plugin ([`simpod-json-datasource`](https://grafana.com/grafana/plugins/simpod-json-datasource/)), plus the `/search` and `/annotations` endpoints of the older SimpleJSON plugin, so dashboards can chart lake tables directly.
+
+Every query is handled like `POST /query`: read-only, run on the isolated user-query instance, limited to the tables the API key can read (RBAC + ACL), capped at `QUERY_MAX_ROWS` rows and `USER_QUERY_TIMEOUT_MS`. Give Grafana its own key with the `reader` role.
+
+### 16.1 Connecting Grafana
+
+1. Install the plugin: `grafana cli plugins install simpod-json-datasource` (Docker: `GF_INSTALL_PLUGINS=simpod-json-datasource`), then restart Grafana.
+2. **Connections → Data sources → Add data source → JSON**.
+3. **URL**: `http://<gateway-host>:<PORT>/grafana` (in the bundled compose network, `http://ichibi-lake:3000/grafana`).
+4. Authenticate with an API key, either way:
+   - **Custom HTTP headers**: header `x-api-key`, value your key; or
+   - **Basic auth**: any user name, the key as the password.
+5. **Save & test**. A 401 means the key is missing or wrong.
+
+The connector also accepts `Authorization: Bearer <key>`.
+
+To provision it from a file (this is [`docker/grafana/provisioning/datasources/ichibi-lake.yaml`](docker/grafana/provisioning/datasources/ichibi-lake.yaml), used by the bundled Grafana):
+
+```yaml
+apiVersion: 1
+datasources:
+  - name: ichibi-lake
+    type: simpod-json-datasource
+    access: proxy
+    url: ${ICHIBI_LAKE_GRAFANA_URL}         # e.g. http://ichibi-lake:3000/grafana
+    jsonData:
+      httpHeaderName1: x-api-key
+    secureJsonData:
+      httpHeaderValue1: ${ICHIBI_LAKE_GRAFANA_API_KEY}
+```
+
+### 16.2 Building Panels
+
+The query editor's **Metric** list holds **Raw SQL** and every table the key can read.
+
+**Pick a table** to chart it without writing SQL. Its payload fields are:
+
+| Field | Meaning |
+| :--- | :--- |
+| Time column | TIMESTAMP/DATE column (or epoch seconds/ms number) filtered to the dashboard time range. Required for time series. |
+| Value columns | Numeric columns to plot (default: every numeric column). |
+| Series by | Text column whose values split the data into one series each (e.g. `host`, `sensor_id`). |
+| Aggregate | `avg`, `sum`, `min`, `max` or `count` per `$__interval` bucket; *None* plots raw rows (up to the panel's max data points). |
+| Format | *Time series* or *Table*. |
+
+**Raw SQL** takes any read-only SELECT. For time series the result needs:
+
+- a time column: one named `time`, else the first TIMESTAMP/DATE column;
+- optionally a text column named `metric`, whose values name the series;
+- one or more numeric columns, the values (one series per column when there is no `metric` column).
+
+```sql
+SELECT $__timeGroupAlias(ts, $__interval),
+       site AS metric,
+       avg(temperature) AS temperature
+FROM sensor_readings
+WHERE $__timeFilter(ts)
+GROUP BY ALL
+ORDER BY 1
+```
+
+Set **Format** to *Table* for table panels, stat panels over text columns, and so on; timestamps come back as time columns. Errors (no read permission, unknown macro, no time column) appear on the panel.
+
+Grafana replaces dashboard variables (`$site`, `${site:sqlstring}`) in the SQL before sending it.
+
+### 16.3 Macros
+
+The connector expands these before the SQL runs. Times are UTC, and `TIMESTAMP` columns without a time zone are compared as UTC.
+
+| Macro | Expands to |
+| :--- | :--- |
+| `$__timeFilter(col)` | `col BETWEEN TIMESTAMP '<from>' AND TIMESTAMP '<to>'` |
+| `$__timeFrom()` / `$__timeTo()` | The range bounds as `TIMESTAMP` literals |
+| `$__unixEpochFilter(col)` | `col BETWEEN <from> AND <to>` in epoch seconds |
+| `$__unixEpochFrom()` / `$__unixEpochTo()` | The range bounds in epoch seconds |
+| `$__timeGroup(col, interval)` | `time_bucket(INTERVAL '<n> milliseconds', col)`; `interval` is e.g. `5m`, `1h`, `$__interval` or `auto` (default) |
+| `$__timeGroupAlias(col, interval)` | The same, `AS "time"` |
+| `$__interval` / `$__interval_ms` | The panel interval, e.g. `60000ms` / `60000` |
+
+### 16.4 Variables & Annotations
+
+**Variables**: add a *Query* variable on the ichibi-lake datasource and enter SQL; the first column (or columns named `__text` and `__value`) gives the values, e.g. `SELECT DISTINCT site FROM sensor_readings ORDER BY 1`. An empty query lists the readable tables.
+
+**Annotations** (SimpleJSON-style clients): the query returns `time` (required), optionally `timeEnd` (makes a region), `title`, `text` and `tags` (a list or comma-separated text):
+
+```sql
+SELECT ts AS time, 'Deploy ' || version AS text, 'deploy' AS tags
+FROM deployments WHERE $__timeFilter(ts)
+```
+
+Ad hoc filters are not supported (`/tag-keys` and `/tag-values` return empty lists).
+
+### 16.5 Bundled Grafana (Compose Profile)
+
+`docker/compose.yaml` has an optional `grafana` service with the plugin installed and the ichibi-lake data source provisioned:
+
+```sh
+cd docker
+docker compose --profile grafana up -d
+```
+
+(or set `COMPOSE_PROFILES=grafana` in `docker/.env`). Open [http://localhost:3001](http://localhost:3001), sign in with `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` (default `admin` / `change-me-grafana`), and the **ichibi-lake** data source is ready under **Connections → Data sources**.
+
+- Grafana queries the gateway as `http://ichibi-lake:<PORT>/grafana` on the Docker network with `GRAFANA_API_KEY` (default: the development key). In production, create a `reader` key for it and set `GRAFANA_API_KEY`.
+- The UI is bound to `127.0.0.1`; set `GRAFANA_BIND_ADDRESS=0.0.0.0` to share it, and change the admin password first.
+- Dashboards and users are kept in the `grafana-data` Docker volume. The admin password variables only apply when that volume is first created; change it in Grafana afterwards.
+
+All variables are listed in [§3.8](#38-docker-compose--deployment).
+
+### 16.6 Troubleshooting
+
+| Symptom | Cause / fix |
+| :--- | :--- |
+| *Save & test* fails with 401 | Missing or wrong key. Check the `x-api-key` header value (or basic-auth password). |
+| Data source type *JSON* missing | Install `simpod-json-datasource` and restart Grafana. |
+| Panel: `Access denied: no read permission for table "x"` | The key cannot read that table. Grant read access ([§5](#5-authentication--authorization)) or use another key. |
+| Panel: `A time series query needs a time column` | Name a column `time`, return a TIMESTAMP/DATE column, or set **Format** to *Table*. |
+| Panel: `Unknown macro $__x` | Only the macros in [§16.3](#163-macros) are expanded. |
+| Panel: `Query exceeded 30000ms timeout` | Narrow the time range, aggregate with `$__timeGroupAlias`, or raise `USER_QUERY_TIMEOUT_MS`. |
+| Series end early | The result hit `QUERY_MAX_ROWS`; aggregate per `$__interval` instead of plotting raw rows. |
+| Points shifted by hours | Timestamps without a time zone are read as UTC; store UTC or use `TIMESTAMPTZ`. |
+
