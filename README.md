@@ -535,7 +535,7 @@ or in a compose file:
 ```yaml
 services:
   ichibi-lake:
-    image: ghcr.io/stephen-kruger/ichibi-lake:1.7.1.4
+    image: ghcr.io/stephen-kruger/ichibi-lake:latest
     ports: [ "3000:3000" ]
     environment:
       - API_KEYS=change-me
