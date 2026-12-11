@@ -77,10 +77,11 @@ export async function applyOptimizerWorkaround(conn, label = 'db') {
 // so it is applied unconditionally because callers cannot know in advance
 // whether a statement uses SQL/PGQ.
 //
-// It must run as its OWN statement before the SQL that needs it: DuckDB parses
-// a whole multi-statement string before executing any of it, so prepending
-// "SET active_grammar_extensions = ...;" to the same string still fails to
-// parse the PGQ part. And because a RESET (or a failed LOAD at connection
+// It runs as its OWN statement before the SQL that needs it: DuckDB 2.0.0
+// parsed a whole multi-statement string before executing any of it, so
+// prepending "SET active_grammar_extensions = ...;" to the same string failed
+// to parse the PGQ part (2.0.1 no longer does, but a separate statement works
+// on both). And because a RESET (or a failed LOAD at connection
 // creation) leaves a session without it, it is re-applied every time a
 // connection is handed out rather than only once when the connection is
 // created. Non-fatal: graph endpoints surface a clearer error if used.

@@ -58,15 +58,15 @@ async function run() {
         await assert.rejects(conn.run(CREATE_GRAPH), /syntax error/i);
     });
 
-    await test('prepending the SET into the same SQL string is NOT sufficient', async () => {
-        // DuckDB parses the whole string before executing the SET, which is
-        // why the gateway runs the SET as a separate statement.
+    await test('prepending the SET into the same SQL string enables PGQ (DuckDB >= 2.0.1)', async () => {
+        // DuckDB 2.0.0 parsed the whole string before executing the SET, so
+        // this used to fail; 2.0.1 applies it to the statements that follow.
+        // The gateway still runs the SET as a separate statement, which works
+        // on both. Uses its own graph name and drops it so later tests start clean.
         const conn = await inst.connect();
         await conn.run('LOAD duckpgq;');
-        await assert.rejects(
-            conn.run(`SET active_grammar_extensions = ['duckpgq']; ${CREATE_GRAPH}`),
-            /syntax error/i,
-        );
+        await conn.run(`SET active_grammar_extensions = ['duckpgq']; ${CREATE_GRAPH.replace(' g ', ' g_inline ')}`);
+        await conn.run('DROP PROPERTY GRAPH g_inline');
     });
 
     await test('enableDuckPgqGrammar on a fresh connection enables PGQ', async () => {
