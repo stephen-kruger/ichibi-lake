@@ -1,0 +1,40 @@
+# Runs the test suites that do not need a live gateway.
+#
+# `npm test` (README §15) also runs integration suites against the Docker
+# Compose stack (app, Postgres, Kafka). Those stay local: this workflow runs
+# every suite the README lists as not needing Docker, on every push and pull
+# request.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # README §4.2: Node.js 22+. graphql's engines also accept 24 and 26+.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: |
+          npm run test:unit
+          npm run test:zip
+          npm run test:storage-config

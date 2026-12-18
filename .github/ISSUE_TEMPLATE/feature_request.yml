@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a change to ichibi-lake
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem you want solved. A small, concrete request is easier to act on than a large redesign.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and where does ichibi-lake fall short?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behavior you want, including any API, console, or configuration sketch.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other approaches you considered, including doing this outside ichibi-lake.

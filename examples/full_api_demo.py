@@ -1,13 +1,19 @@
+import os
 import requests
 import json
 import uuid
 import time
 
 # --- Configuration ---
-# better to set "10.10.168.35    ichibi-lake" in /etc/hosts
-# must be in AI_LAB network to access ichibi-lake
-BASE_URL = "http://10.10.168.35:3000"
-API_KEY = "ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13"#"ICHIBI_LAKE_RESEARCH_035a2116-c9d0-4603-9f12-da1fb57294d1"
+# Native `node src/index.js` listens on port 3000. Docker Compose publishes
+# that port on http://localhost:3333 (see README §1). Override either value
+# when the gateway is not on this machine.
+BASE_URL = os.environ.get("ICHIBI_LAKE_URL", "http://localhost:3000")
+# Development key from docker/.env.example. Replace it for any shared deployment.
+API_KEY = os.environ.get(
+    "ICHIBI_LAKE_API_KEY",
+    "ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13",
+)
 HEADERS = {"x-api-key": API_KEY}
 
 def print_section(title):

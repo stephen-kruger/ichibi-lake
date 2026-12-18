@@ -4,8 +4,8 @@
  * ichibi-lake DuckLake instances into one logical lakehouse.
  *
  * Starts from the vanilla `docker/` config as a baseline and writes the
- * generated artefacts under `superlake/<option-slug>/`. The `docker/` and
- * `docker-tailscale/` directories are never modified.
+ * generated artefacts under `superlake/<option-slug>/`. The `docker/`
+ * directory is never modified.
  *
  * Run with:  node scripts/superlake-wizard.js
  *      or:  npm run superlake
@@ -50,7 +50,7 @@ async function main() {
     );
 
     console.log(c.dim(
-        'This wizard never modifies docker/ or docker-tailscale/.\n' +
+        'This wizard never modifies docker/.\n' +
         'Output is written under superlake/<option-slug>/ in this repo.\n'
     ));
 

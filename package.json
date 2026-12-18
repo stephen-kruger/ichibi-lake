@@ -1,7 +1,7 @@
 {
-  "name": "duckserver",
+  "name": "ichibi-lake",
   "version": "1.7.1.5",
-  "description": "",
+  "description": "Self-hosted DuckDB and DuckLake gateway: REST, GraphQL, Kafka, Grafana, and an admin console over Parquet.",
   "main": "index.js",
   "scripts": {
     "test": "node test/dates.test.js && node test/schema-evolution.test.js && node test/graphs.test.js && node test/kafka-topic-filter.test.js && node test/order-by-corruption.test.js && node test/pgq-grammar.test.js && node test/console.test.js && node test/ai.test.js && node test/chart.test.js && node test/grafana.test.js && node test/sql-guard.test.js && node test/sql-tables.test.js && node test/storage.test.js && node test/zip.test.js && node test/storage-config.test.js && node test/import.test.js && node test/ingest-modes.test.js && node test/api.test.js && node test/test-rest.js && node test/test-blob.js && node test/test-graphs.js && node test/test.js && node test/test-kafka-sse.js && node test/test-kafka-retroactive.js && node test/test-console.js && node test/test-maintenance.js && node test/test-rbac.js && node test/test-ops.js && node test/test-import.js && node test/test-upsert.js",
@@ -38,9 +38,17 @@
     "test:stress": "node test/stress-test.js",
     "superlake": "node scripts/superlake-wizard.js"
   },
-  "keywords": [],
+  "keywords": [
+    "datalake",
+    "ducklake",
+    "duckdb",
+    "parquet",
+    "kafka",
+    "grafana",
+    "self-hosted"
+  ],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "type": "module",
   "_comments": {
     "@duckdb/node-api": "Pinned to 2.0.1-r.1 (DuckDB 2.0.1; bumped from 2.0.0-r.1 on 2026-12-11 after confirming DuckPGQ and DuckLake install from community on 2.0.1). History: originally pinned to 1.5.0 solely for DuckPGQ community-extension availability, then 1.5.4 once DuckLake's compaction/CHECKPOINT crash (duckdb/ducklake#525) was fixed by duckdb/ducklake#1095 and DuckPGQ shipped a 1.5.4 build. As of 2026-10-24 DuckPGQ has community builds for both DuckDB 1.5.6 and 2.0.0 (DuckDB v2 refs promoted in duckdb/community-extensions on 2026-10-20). DuckDB 2.0 requires parser extensions to be opted in per session, so loadDuckPgq() in src/db.js runs SET active_grammar_extensions = ['duckpgq'] on every pooled/user connection (it cannot be SET GLOBAL). CAVEAT (still open as of 2026-10-24): duckdb/ducklake#1108, a schema-cache key collision after the per-table schema_versions migration triggered by per-table schema evolution (this codebase does ALTER TABLE ADD COLUMN for blob metadata, see src/db.js). runMaintenance() in src/db.js (scheduled lake maintenance) works around #1108 by running maintenance as six explicit calls with a fresh, unpooled connection per table for merge_adjacent_files/rewrite_data_files instead of a single CHECKPOINT. Before bumping DuckDB again: re-check ducklake#1108, and confirm DuckPGQ has a matching build for the target DuckDB version (INSTALL duckpgq FROM community fails otherwise and graph endpoints report DuckPGQ as not loaded)."

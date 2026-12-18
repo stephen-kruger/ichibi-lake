@@ -1,8 +1,42 @@
 # ichibi-lake Gateway v1.7.1.5
 
+[![CI](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml/badge.svg)](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml)
+
 ![ichibi-lake](graphics/ichibi-lake-2.jpg "iChibi Lake")
 
-A feature-rich DuckDB-based data lake gateway with REST API, blob storage, schema evolution, Kafka integration, GraphQL, graph (PGQ) query support, a Grafana connector, role-based access control and a built-in admin console (data browser, retention/pruning, settings) — ready for AI/ML data pipelines.
+## What it is
+
+ichibi-lake is a self-hosted data lake gateway. One Node.js process sits in front of [DuckDB](https://duckdb.org/) and the [DuckLake](https://ducklake.select/) extension, stores tables as Parquet on local disk or S3-compatible object storage, keeps the catalog in PostgreSQL, and serves the lake over HTTP.
+
+You get a REST API, GraphQL, blob storage, schema evolution, Kafka ingestion, SQL/PGQ graph queries, a Grafana connector, role-based access control, and a browser admin console for browsing data, retention, and settings.
+
+## Why it exists
+
+Landing events in a lake usually means standing up a query engine, a catalog, an ingest path, and an API before the first row is queryable. ichibi-lake keeps that path in a single gateway you run yourself, so a JSON upload, a file import, or a Kafka topic is queryable through the same process that stores it.
+
+## Who it is for
+
+Engineers who operate their own lake for application events, file imports, and dashboards, on one host or a few hosts that share storage.
+
+Look elsewhere when you need a distributed SQL warehouse, a transactional system of record, or a multi-tenant catalog run by a vendor. ichibi-lake is the gateway plus Postgres, with Kafka and object storage when you turn them on, and you run all of it.
+
+## Quick start
+
+From a checkout of this repository:
+
+```sh
+docker compose -f docker/compose.yaml up -d
+```
+
+| Service | URL |
+| :--- | :--- |
+| REST API and Swagger UI | [http://localhost:3333](http://localhost:3333) |
+| Admin console | [http://localhost:3333/console](http://localhost:3333/console) |
+| Development API key | `ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13` |
+
+Replace that key before any shared deployment. First-run console setup, a from-source build, and native Node.js are in [§1](#1-quick-start) and [§4](#4-deployment). Everything after the table of contents is the reference.
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
 
 ---
 
@@ -447,7 +481,7 @@ Existing data is migrated **automatically** on first start: the gateway attaches
 - **Storage settings from the console need a new mount.** `docker/compose.yaml` now maps `./data/config` to `/app/config`, where the Storage page saves its settings. If you keep your own compose file, add that volume; without it the page reports that settings cannot be saved (or would not survive re-creating the container).
 - **The bundled DuckDB web UI was removed** (it had no authentication). Use the console's **Tables & Data** page instead.
 - **Raw SQL is now superuser-only.** `POST /query`, the GraphQL `sql` query and graph create/delete/query reject non-superuser keys with HTTP 403 (since then, `/query` and GraphQL `sql` accept non-superusers again, scoped to the tables they can read) (default `API_KEYS` keys are superusers, so single-key setups are unaffected). `SQL_READ_ONLY` was removed; user-supplied SQL is always read-only. See [§3.5](#35-sql-enforcement).
-- **Tested path:** 1.5.4 → 2.0.0 (tables, blobs, schema-evolved columns and registered property graphs all survive). Upgrading directly from older releases (DuckDB 1.5.0) passes through additional catalog migrations that have not been verified; take a backup first.
+- **Tested path:** 1.5.4 → 2.0.0 (tables, blobs, schema-evolved columns and registered property graphs all survive). The gateway now runs DuckDB **2.0.1** (`@duckdb/node-api` 2.0.1-r.1); that pin is a later update on the 2.0 line (see [§12](#12-graph-queries-sqlpgq)). Upgrading directly from older releases (DuckDB 1.5.0) passes through additional catalog migrations that have not been verified; take a backup first.
 - **Upgrade the image** with `docker compose pull && docker compose up -d`; add `--remove-orphans` to remove the retired `duckdb-ui` container from older releases. When running from source, rebuild instead (`docker compose -f compose.yaml -f compose.build.yaml up -d --build --remove-orphans`). DuckDB extensions (`ducklake`, `postgres`, `duckpgq`) are pre-installed at image build time for the pinned DuckDB version, so containers never download them at startup.
 - **Bundled Postgres 17 → 18 upgrades automatically.** Postgres cannot open a cluster from an older major version, so on first start after the update the stack upgrades it before the gateway runs. `postgres-upgrade` starts the old cluster with the `postgres:17` image and writes a dump to `data/postgres-upgrade/`; `postgres-init` then moves the old directory to `data/postgres/17-before-upgrade/`, initialises a Postgres 18 cluster and restores the dump into it. The self-contained image does the same with the Postgres 17 binaries it ships, keeping the old cluster in `/data/postgres.17`. Both steps only run when a 17 directory is present (a fresh install pulls `postgres:17` once, then skips it), and the old cluster is kept for rollback — remove it once the upgrade is verified. The dump runs with the old cluster's locales generated on demand (`en_US.UTF-8`, the official `postgres:17` image's default, is built in), so clusters initialised with `LANG=en_US.utf8` upgrade without extra packages. The restored cluster gets the official image's `host all all all scram-sha-256` rule, so the gateway can connect over `db-network`. Postgres 18 keeps its cluster in `/var/lib/postgresql/18/docker`, so `docker/compose.yaml` now mounts `./data/postgres` at `/var/lib/postgresql` (previously `/var/lib/postgresql/data`). Only 17 → 18 is automatic; to move from an older major, dump and restore it manually:
   ```sh
@@ -1126,7 +1160,7 @@ curl -X POST "http://ichibi-lake:3333/graphql" \
 
 ichibi-lake supports graph property queries via the **DuckPGQ** community extension (SQL/PGQ). Define named graphs over your relational tables and query them with PGQ `GRAPH_TABLE` syntax. The extension is loaded automatically at startup and can be disabled with `DISABLE_DUCKPGQ=1`.
 
-> **Compatibility:** The gateway is pinned to **DuckDB 2.0.0** (`@duckdb/node-api` 2.0.0-r.1), which has a matching DuckPGQ community build. DuckDB 2.0 requires grammar extensions to be enabled per session, so every gateway connection runs `SET active_grammar_extensions = ['duckpgq']` after `LOAD duckpgq`. If you bump DuckDB to a version without a DuckPGQ build, the extension will be unavailable and graph endpoints return an error indicating DuckPGQ is not loaded.
+> **Compatibility:** The gateway is pinned to **DuckDB 2.0.1** (`@duckdb/node-api` 2.0.1-r.1), which has a matching DuckPGQ community build. DuckDB 2.0 requires grammar extensions to be enabled per session, so every gateway connection runs `SET active_grammar_extensions = ['duckpgq']` after `LOAD duckpgq`. If you bump DuckDB to a version without a DuckPGQ build, the extension will be unavailable and graph endpoints return an error indicating DuckPGQ is not loaded.
 
 | Method | Endpoint | Description | Access |
 | :--- | :--- | :--- | :--- |
