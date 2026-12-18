@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 
-const API_KEY = 'ICHIBI_LAKE_035a2116-c9d0-4603-9f12-da1fb57294d1';
-const BASE_URL = process.env.BASE_URL || 'http://impi:3000';
+const API_KEY = process.env.API_KEY || 'ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13';
+const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
 const RECORD_COUNT = 1000000;
 
 async function runStressTest() {

@@ -2,7 +2,7 @@
  * Stress test for the RESTful Data Discovery and Access endpoints.
  * Focuses on high-concurrency read operations.
  */
-const API_KEY = 'ICHIBI_LAKE_035a2116-c9d0-4603-9f12-da1fb57294d1';
+const API_KEY = process.env.API_KEY || 'ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13';
 const BASE_URL = process.env.BASE_URL || 'http://ichibi-lake:3000';
 const CONCURRENT_REQUESTS = 100;
 const TEST_TABLE = 'stress_test_table'; // Uses table created by existing stress-test.js if available
