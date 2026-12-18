@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in ichibi-lake does not behave as documented
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Leave out API keys, passwords, and data from a private lake. For a security issue, use a [private security advisory](https://github.com/stephen-kruger/ichibi-lake/security/advisories/new) instead of this form.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Git tag, image tag, or the version field from package.json (for example 1.7.1.5).
+      placeholder: 1.7.1.5
+    validations:
+      required: true
+  - type: dropdown
+    id: how-run
+    attributes:
+      label: How you run it
+      options:
+        - Docker Compose (published image)
+        - Docker Compose (built from this repo)
+        - Native Node.js
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, HTTP requests, or console clicks. Redact secrets.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant gateway or container output.
+      render: text
