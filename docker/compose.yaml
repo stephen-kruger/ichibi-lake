@@ -74,7 +74,9 @@ services:
       # the test key baked into swagger.yaml / test-graphs.js.
       - API_KEYS=${API_KEYS:-ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13}
       # Local Compose keeps the published test key and default Postgres password.
-      # Set to 0 (and replace those credentials) before any shared deployment.
+      # This silences the startup warning. Set to 0 (and replace those
+      # credentials) before any shared deployment. ICHIBI_STRICT_CREDENTIALS=1
+      # refuses leftover development defaults instead of warning.
       - ICHIBI_ALLOW_DEV_DEFAULTS=${ICHIBI_ALLOW_DEV_DEFAULTS:-1}
       # RBAC configuration (overrides API_KEYS when set)
       - RBAC_SUPERUSERS=${RBAC_SUPERUSERS:-}
