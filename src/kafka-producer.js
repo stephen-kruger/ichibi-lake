@@ -1,5 +1,6 @@
 import { Kafka, CompressionTypes } from 'kafkajs';
 import { withConnection, VARCHAR, TIMESTAMP, TIMESTAMPTZ, TIMESTAMP_S, TIMESTAMP_MS, TIMESTAMP_NS, DATE } from './db.js';
+import { sanitizeTableName } from './kafka-names.js';
 
 let producer = null;
 let kafkaInstance = null;
@@ -27,10 +28,6 @@ const COMPRESSION = COMPRESSION_MAP[(process.env.KAFKA_PRODUCER_COMPRESSION || '
 // every time a client subscribes to /kafka-subscribe/<topic>.
 const SOURCE_HEADER_KEY = 'x-ichibi-lake-source';
 const SOURCE_HEADER_VALUE = 'sse-republish';
-
-function sanitizeTableName(topicName) {
-    return topicName.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
-}
 
 // Shared kafkajs Kafka client. Reused for the producer below and for the
 // per-request admin + consumer instances created by the SSE subscribe

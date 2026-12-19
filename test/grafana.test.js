@@ -67,6 +67,12 @@ async function unit() {
         assert.throws(() => expandMacros('$__timeFilter(ts', CTX), /Unclosed/);
     });
 
+    await test('expandMacros: rejects comment and statement injection in column args', () => {
+        assert.throws(() => expandMacros('$__timeFilter(ts; DROP TABLE t)', CTX), e => e.statusCode === 400);
+        assert.throws(() => expandMacros('$__timeFilter(ts -- hide)', CTX), e => e.statusCode === 400);
+        assert.throws(() => expandMacros('$__unixEpochFilter(e;select 1)', CTX), e => e.statusCode === 400);
+    });
+
     await test('parsePayload: object, JSON string, bare SQL', () => {
         assert.deepEqual(parsePayload({ sql: 'x' }), { sql: 'x' });
         assert.deepEqual(parsePayload('{"format":"table"}'), { format: 'table' });

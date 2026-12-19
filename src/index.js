@@ -31,8 +31,8 @@ import { isSafeIdentifier, buildCreatePropertyGraphSql } from './graphs.js';
 import { startKafkaConsumer } from './kafka-consumer.js';
 import { getKafka } from './kafka-producer.js';
 import { migrateTimestamps } from './migrate-timestamps.js';
-import { initAclTable, ensureTableAcl, checkReadAccess, checkWriteAccess, getTableAcl, updateTableAcl, invalidateAclCache, migrateToAcl } from './acl.js';
-import { initRbacTables, bootstrapRbac, isValidApiKey, checkAccess, isRbacConfigured, legacyBootstrap, isSuperuserKey } from './rbac.js';
+import { initAclTable, ensureTableAcl, checkReadAccess, checkWriteAccess, getTableAcl, updateTableAcl, invalidateAclCache, migrateToAcl, aclResponse } from './acl.js';
+import { initRbacTables, bootstrapRbac, isValidApiKey, checkAccess, isRbacConfigured, legacyBootstrap, isSuperuserKey, findUser } from './rbac.js';
 import { assertReadOnlySql } from './sql-guard.js';
 import { ingestRows, parseIngestMode, describeIngest } from './ingest.js';
 import { initTableKeys, getTableKeys, setTableKeys, normaliseKeyList, assertKeysMatchColumns, countDuplicateKeys } from './table-keys.js';
@@ -56,6 +56,9 @@ import { detectImportFormat, importFile } from './console/data.js';
 import { parseImportSource, isImportSourceAllowed } from './storage.js';
 import { beginIdempotentRequest, requestHasher, idempotentJson, idempotencyKeyOf } from './idempotency.js';
 import { checkReadiness, lakeStats, getStartupState, setStartupState } from './health.js';
+import { blobUploadPath, resolveStoredBlobPath } from './blobs.js';
+import { sanitizeTableName, assertSafeKafkaTopic } from './kafka-names.js';
+import { assertDevDefaultsAllowed } from './dev-defaults.js';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yamljs';
 import { createHandler } from 'graphql-http/lib/use/express';
@@ -114,23 +117,23 @@ function assertSafeIdentifier(name, kind = 'identifier') {
     return name;
 }
 
-function requireTableAcl(tableName) {
-    // Returns a middleware-like check for optional use in route handlers.
-}
-
 /**
  * Throw a 403 error if the requesting API key is not in the table's write ACL.
- * Callers who cannot read the table are handled by hideUnreadableTable on
- * endpoints that would otherwise leak existence (404 vs 403).
+ * Callers who cannot read the table get the same 404 as a missing table.
  */
 async function requireWriteAccess(tableName, req) {
-    assertNotSystemTable(tableName);
+    await hideUnreadableTable(tableName, req.apiKey);
     const hasAccess = await checkWriteAccess(tableName, req.apiKey);
     if (!hasAccess) {
         const err = new Error(`Access denied: no write permission for table "${tableName}"`);
         err.statusCode = 403;
         throw err;
     }
+}
+
+async function tableExists(tableName) {
+    const columns = await getTableColumns(tableName);
+    return Array.isArray(columns) && columns.length > 0;
 }
 
 // --- Blob Storage Configuration ---
@@ -156,8 +159,9 @@ function ingestOptions(req) {
 }
 
 function ingestSummary(r) {
-    if (r.mode === 'append') return { mode: r.mode, inserted: r.inserted };
-    return { mode: r.mode, keys: r.keys, received: r.received, inserted: r.inserted, updated: r.updated, skipped: r.skipped, duplicates: r.duplicates };
+    const skippedColumns = r.skippedColumns?.length ? { skippedColumns: r.skippedColumns } : {};
+    if (r.mode === 'append') return { mode: r.mode, inserted: r.inserted, ...skippedColumns };
+    return { mode: r.mode, keys: r.keys, received: r.received, inserted: r.inserted, updated: r.updated, skipped: r.skipped, duplicates: r.duplicates, ...skippedColumns };
 }
 
 // --- User-supplied SQL ---
@@ -298,6 +302,11 @@ app.get('/metrics', async (req, res) => {
 // middleware below and the Grafana connector (src/grafana.js).
 async function checkApiKey(providedKey) {
     try {
+        const user = await findUser(providedKey);
+        if (user) {
+            const active = user.is_active === true || user.is_active === 'true';
+            return active ? 'ok' : 'invalid';
+        }
         if (await isValidApiKey(providedKey)) return 'ok';
     } catch (_) {
         // If RBAC query fails (e.g. tables not initialized yet), fall through
@@ -353,6 +362,8 @@ app.post(['/tables/:tableName/blobs/:idValue/:blobColumn', '/blobs/:idValue/:blo
 
         if (!idValue) {
             idValue = randomUUID();
+        } else if (USE_FILESYSTEM_BLOBS) {
+            blobUploadPath(idValue, BLOBS_PATH);
         }
 
         if (!binaryData || binaryData.length === 0) {
@@ -461,9 +472,7 @@ app.post(['/tables/:tableName/blobs/:idValue/:blobColumn', '/blobs/:idValue/:blo
             if (USE_FILESYSTEM_BLOBS) {
                 // --- Filesystem mode: write binary data to a file, store the file path ---
                 
-                // Validate and sanitize idValue for filesystem safety
-                const safeId = idValue.replace(/[^a-zA-Z0-9\-_\.]/g, '_');
-                const filePath = path.join(BLOBS_PATH, safeId);
+                const filePath = blobUploadPath(idValue, BLOBS_PATH);
                 
                 try {
                     await fs.writeFile(filePath, Buffer.from(binaryData));
@@ -609,7 +618,12 @@ app.get(['/tables/:tableName/blobs/:idValue/:blobColumn', '/blobs/:idValue/:blob
             const filePath = rows[0]._path;
             if (!filePath) return res.status(404).json({ error: 'BLOB path is empty (no file stored for this record)' });
 
-            const absolutePath = path.resolve(filePath);
+            let absolutePath;
+            try {
+                absolutePath = resolveStoredBlobPath(filePath, BLOBS_PATH);
+            } catch (pathErr) {
+                return res.status(pathErr.statusCode || 404).json({ error: 'BLOB file not found' });
+            }
             try {
                 const stat = await fs.stat(absolutePath);
                 const buffer = Buffer.from(await fs.readFile(absolutePath));
@@ -619,7 +633,7 @@ app.get(['/tables/:tableName/blobs/:idValue/:blobColumn', '/blobs/:idValue/:blob
                 return res.send(buffer);
             } catch (err) {
                 console.error(`[Blobs] File not found: ${absolutePath}`, err.message);
-                return res.status(404).json({ error: 'BLOB file not found on disk', path: absolutePath });
+                return res.status(404).json({ error: 'BLOB file not found on disk' });
             }
         }
 
@@ -676,14 +690,18 @@ app.delete(['/tables/:tableName/blobs/:idValue/:blobColumn', '/blobs/:idValue/:b
         // 2. Best-effort file removal when in filesystem mode. We tolerate
         // ENOENT so retries / partial state do not error out the caller.
         if (USE_FILESYSTEM_BLOBS && typeof currentValue === 'string' && currentValue.length > 0) {
-            const absolutePath = path.resolve(currentValue);
             try {
-                await fs.unlink(absolutePath);
-                console.log(`[Blobs] Deleted file from filesystem: ${absolutePath}`);
-            } catch (err) {
-                if (err.code !== 'ENOENT') {
-                    console.warn(`[Blobs] Failed to unlink ${absolutePath}:`, err.message || err);
+                const absolutePath = resolveStoredBlobPath(currentValue, BLOBS_PATH);
+                try {
+                    await fs.unlink(absolutePath);
+                    console.log(`[Blobs] Deleted file from filesystem: ${absolutePath}`);
+                } catch (err) {
+                    if (err.code !== 'ENOENT') {
+                        console.warn(`[Blobs] Failed to unlink ${absolutePath}:`, err.message || err);
+                    }
                 }
+            } catch (_) {
+                console.warn(`[Blobs] Refusing to unlink a stored path outside BLOBS_PATH for ${tableName}/${idValue}`);
             }
         }
 
@@ -738,6 +756,7 @@ app.patch(['/tables/:tableName/records/:idValue', '/records/:idValue'], async (r
             if (!existingCols.has(key)) {
                 await execute(`ALTER TABLE "${tableName}" ADD COLUMN "${key}" VARCHAR`);
                 invalidateColumnCache(tableName);
+                existingCols.add(key);
                 console.log(`[Metadata] Added column ${key} to ${tableName} via PATCH`);
             }
         }
@@ -748,10 +767,12 @@ app.patch(['/tables/:tableName/records/:idValue', '/records/:idValue'], async (r
             const params = [];
             const types = [];
 
-            const now = new Date().toISOString();
-            setClauses.push(`"updated" = ?`);
-            params.push(now);
-            types.push(VARCHAR);
+            if (existingCols.has('updated')) {
+                const now = new Date().toISOString();
+                setClauses.push(`"updated" = ?`);
+                params.push(now);
+                types.push(VARCHAR);
+            }
 
             for (const [key, value] of Object.entries(metadata)) {
                 setClauses.push(`"${key}" = ?`);
@@ -759,7 +780,7 @@ app.patch(['/tables/:tableName/records/:idValue', '/records/:idValue'], async (r
                 types.push(VARCHAR);
             }
 
-            if (setClauses.length === 1) {
+            if (setClauses.length === 0 || (setClauses.length === 1 && existingCols.has('updated') && keys.length === 0)) {
                 return res.status(400).json({ error: 'No properties provided for update' });
             }
 
@@ -768,6 +789,9 @@ app.patch(['/tables/:tableName/records/:idValue', '/records/:idValue'], async (r
             types.push(VARCHAR);
 
             const result = await conn.run(updateSql, params, types);
+            if (!result.rowsChanged) {
+                return res.status(404).json({ success: false, error: 'Record not found' });
+            }
             res.json({ success: true, message: `Record ${idValue} updated in ${tableName}`, updatedFields: keys });
         });
     } catch (error) {
@@ -803,7 +827,13 @@ app.delete(['/tables/:tableName/records/:idValue', '/records/:idValue'], async (
         const params = [idValue];
         const types = [VARCHAR];
 
-        const result = await executeWithParams(deleteSql, params, types);
+        const deleted = await withConnection(async (conn) => {
+            const result = await conn.run(deleteSql, params, types);
+            return result.rowsChanged || 0;
+        });
+        if (!deleted) {
+            return res.status(404).json({ success: false, error: 'Record not found' });
+        }
         res.json({ success: true, message: `Record ${idValue} deleted from ${tableName}` });
     } catch (error) {
         console.error('Delete error:', error);
@@ -820,9 +850,6 @@ app.delete(['/tables/:tableName/records/:idValue', '/records/:idValue'], async (
 // endpoints so the catalog can never reveal tables the caller cannot access.
 app.get('/tables', async (req, res) => {
     try {
-        const dbList = await execute('PRAGMA database_list');
-        console.log(`[Diagnostic] Database List: ${JSON.stringify(dbList)}`);
-
         const rows = await execute('SHOW TABLES');
         const candidates = [...new Set(rows.map(r => r.name))].filter(name => !name.startsWith('_'));
 
@@ -866,16 +893,7 @@ app.get('/tables/:tableName/acl', async (req, res) => {
             return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
         }
         await requireWriteAccess(tableName, req);
-        const ownerCount = JSON.parse(acl.owner_keys || '[]').length;
-        const readerCount = JSON.parse(acl.reader_keys || '[]').length;
-        res.json({
-            success: true,
-            tableName,
-            ownerKeys: JSON.parse(acl.owner_keys || '[]'),
-            readerKeys: JSON.parse(acl.reader_keys || '[]'),
-            ownerCount,
-            readerCount,
-        });
+        res.json(aclResponse(tableName, acl));
     } catch (error) {
         res.status(error.statusCode || 500).json({ success: false, error: error.message });
     }
@@ -1226,12 +1244,9 @@ const root = {
             throw new Error(error.message);
         }
     },
-    tables: async () => {
+    tables: async (_args, context) => {
         try {
-            const rows = await execute('SHOW TABLES');
-            // Hide internal "_"-prefixed bookkeeping tables (_table_acls,
-            // _rbac_config, ...) from the catalog, matching GET /tables.
-            return [...new Set(rows.map(r => r.name))].filter(name => !name.startsWith('_'));
+            return await readableTables(context?.apiKey);
         } catch (error) {
             throw new Error(error.message);
         }
@@ -1258,7 +1273,14 @@ app.all('/graphql', createHandler({
 app.get('/graphs', async (req, res) => {
     try {
         const graphs = await listGraphDefinitions();
-        res.json({ success: true, graphs });
+        if (await isSuperuserKey(req.apiKey)) {
+            return res.json({ success: true, graphs });
+        }
+        // Non-superusers only see names: definitions include vertex/edge table names.
+        res.json({
+            success: true,
+            graphs: graphs.map(g => ({ name: g.name, created_at: g.created_at })),
+        });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
     }
@@ -1478,7 +1500,7 @@ app.post('/kafka-sink', idempotentJson(req => String(req.headers['x-kafka-topic'
 //   * Shared Kafka client instance (getKafka()) instead of `new Kafka(...)`
 //     per request — one connection pool, one metadata refresh loop.
 async function writeHistoricRowsToSSE(topicName, { res, isCancelled, since, sinceColumn }) {
-    const tableName = topicName.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
+    const tableName = sanitizeTableName(topicName);
     return withConnection(async (conn) => {
         const tableResult = await conn.run(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_name = ?`,
@@ -1556,11 +1578,26 @@ async function writeHistoricRowsToSSE(topicName, { res, isCancelled, since, sinc
 app.get('/kafka-subscribe/:topicName', async (req, res) => {
     const { topicName } = req.params;
 
+    try {
+        assertSafeKafkaTopic(topicName);
+    } catch (err) {
+        return res.status(err.statusCode || 400).json({ error: err.message });
+    }
+
     const kafka = getKafka();
     if (!kafka) {
         return res.status(400).json({
             error: 'KAFKA_BROKERS is not configured on the server. Cannot subscribe to Kafka topics.'
         });
+    }
+
+    const mappedTable = sanitizeTableName(topicName);
+    try {
+        if (await tableExists(mappedTable)) {
+            await requireReadAccess(mappedTable, req.apiKey);
+        }
+    } catch (err) {
+        return res.status(err.statusCode || 500).json({ success: false, error: err.message });
     }
 
     // Per-connection group ID by default. Sharing a group across concurrent
@@ -1606,7 +1643,7 @@ app.get('/kafka-subscribe/:topicName', async (req, res) => {
         'X-Accel-Buffering': 'no',
     });
 
-    res.write(`event: connected\ndata: {"topic":"${topicName}","groupId":"${groupId}"}\n\n`);
+    res.write(`event: connected\ndata: ${JSON.stringify({ topic: topicName, groupId })}\n\n`);
 
     // Cancellation / cleanup state. The req.on('close') handler is registered
     // immediately (before any kafkajs call) so it always captures the live
@@ -1646,9 +1683,11 @@ app.get('/kafka-subscribe/:topicName', async (req, res) => {
             await admin.connect();
             if (cancelled) return cleanup();
 
-            await admin.createTopics({
-                topics: [{ topic: topicName, numPartitions: 1, replicationFactor: 1 }],
-            });
+            if (await isSuperuserKey(req.apiKey)) {
+                await admin.createTopics({
+                    topics: [{ topic: topicName, numPartitions: 1, replicationFactor: 1 }],
+                });
+            }
             if (cancelled) return cleanup();
 
             for (let i = 0; i < 30; i++) {
@@ -1669,6 +1708,18 @@ app.get('/kafka-subscribe/:topicName', async (req, res) => {
             if (cancelled) return cleanup();
 
             await consumer.subscribe({ topic: topicName, fromBeginning: true });
+            if (cancelled) return cleanup();
+
+            try {
+                const { count = 0 } = await writeHistoricRowsToSSE(topicName, {
+                    res, isCancelled: () => cancelled || res.destroyed, since, sinceColumn,
+                });
+                if (!cancelled && !res.destroyed) {
+                    res.write(`event: dump-complete\ndata: ${JSON.stringify({ table: topicName, rowsPublished: count })}\n\n`);
+                }
+            } catch (err) {
+                console.error(`[SSE] Failed to write historic DuckDB rows for ${topicName}:`, err.message);
+            }
             if (cancelled) return cleanup();
 
             await consumer.run({
@@ -1710,15 +1761,6 @@ app.get('/kafka-subscribe/:topicName', async (req, res) => {
                     }
                 },
             });
-
-            writeHistoricRowsToSSE(topicName, { res, isCancelled: () => cancelled || res.destroyed, since, sinceColumn })
-                .then(({ count = 0 }) => {
-                    if (cancelled || res.destroyed) return;
-                    res.write(`event: dump-complete\ndata: ${JSON.stringify({ table: topicName, rowsPublished: count })}\n\n`);
-                })
-                .catch(err => {
-                    console.error(`[SSE] Failed to write historic DuckDB rows for ${topicName}:`, err.message);
-                });
 
             return;
         } catch (err) {
@@ -1781,9 +1823,13 @@ app.post('/tables/:tableName/import', async (req, res) => {
     let bodyRead = false;
     try {
         assertSafeIdentifier(tableName, 'tableName');
-        // Check before accepting the upload, so a caller without write
-        // access cannot make the gateway spool a large body.
-        await requireWriteAccess(tableName, req);
+        // Existing tables need write access. A missing table may be created
+        // by any authenticated key, matching POST /upload.
+        if (await tableExists(tableName)) {
+            await requireWriteAccess(tableName, req);
+        } else {
+            assertNotSystemTable(tableName);
+        }
         idempotencyKeyOf(req); // 400 for a malformed key, before the upload
 
         const contentType = req.headers['content-type'] || '';
@@ -1842,6 +1888,7 @@ app.post('/tables/:tableName/import', async (req, res) => {
         const { source, ...importOptions } = options;
         const result = await importFile(source, { ...importOptions, table: tableName });
         if (result.created) {
+            invalidateColumnCache(tableName);
             await ensureTableAcl(tableName, req.apiKey || '');
             await applyDefaultPartitioning(tableName);
         }
@@ -1937,6 +1984,13 @@ async function runStartupSteps() {
     for (const [name, step] of STARTUP_STEPS) {
         await retryOnConflict(step, { attempts: 8, label: `Startup: ${name}` });
     }
+}
+
+try {
+    assertDevDefaultsAllowed();
+} catch (err) {
+    console.error(`[Server] ${err.message}`);
+    process.exit(1);
 }
 
 app.listen(port, '0.0.0.0', async () => {

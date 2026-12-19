@@ -9,13 +9,27 @@ function invalidateUserCache(apiKey) {
     if (apiKey) {
         userCache.delete(apiKey);
         roleCache.delete(apiKey);
-        permCache.delete(apiKey);
+        // permCache keys are `${apiKey}::${tableName}`, not the bare API key.
+        const prefix = `${apiKey}::`;
+        for (const key of permCache.keys()) {
+            if (key === apiKey || key.startsWith(prefix)) permCache.delete(key);
+        }
     } else {
         userCache.clear();
         roleCache.clear();
         permCache.clear();
     }
 }
+
+/** Test-only helpers for cache invalidation coverage. */
+export const rbacCacheTest = {
+    setPerm(apiKey, tableName, permission) {
+        permCache.set(`${apiKey}::${tableName}`, { permission, expiresAt: Date.now() + 60_000 });
+    },
+    getPerm(apiKey, tableName) {
+        return permCache.get(`${apiKey}::${tableName}`) || null;
+    },
+};
 
 export function invalidateRbacCache(apiKey) {
     invalidateUserCache(apiKey);

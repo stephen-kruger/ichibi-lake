@@ -21,6 +21,20 @@ export async function initAclTable() {
     `);
 }
 
+/** GET /tables/:name/acl payload. getTableAcl already parses the JSON columns. */
+export function aclResponse(tableName, acl) {
+    const ownerKeys = Array.isArray(acl?.owner_keys) ? acl.owner_keys : [];
+    const readerKeys = Array.isArray(acl?.reader_keys) ? acl.reader_keys : [];
+    return {
+        success: true,
+        tableName,
+        ownerKeys,
+        readerKeys,
+        ownerCount: ownerKeys.length,
+        readerCount: readerKeys.length,
+    };
+}
+
 export async function getTableAcl(tableName) {
     const now = Date.now();
     const cached = aclCache.get(tableName);

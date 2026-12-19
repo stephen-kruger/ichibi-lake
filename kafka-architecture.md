@@ -7,7 +7,7 @@ The gateway integrates Apache Kafka in two ways:
 1. **Internal consumer** (`src/kafka-consumer.js`) — background process that subscribes to all topics, batches messages, and ingests them into DuckDB tables.
 2. **SSE subscription endpoint** (`GET /kafka-subscribe/:topicName`) — per-request consumer that streams Kafka messages to HTTP clients via Server-Sent Events.
 
-A **producer layer** (`src/kafka-producer.js`) bridges DuckDB → Kafka, enabling the SSE endpoint to replay existing DuckDB data into a Kafka topic on subscribe.
+A **producer layer** (`src/kafka-producer.js`) can publish table rows to Kafka. The SSE endpoint writes historic DuckDB rows directly to the event stream; it does not republish them into Kafka.
 
 ## Components
 
@@ -33,9 +33,10 @@ A **producer layer** (`src/kafka-producer.js`) bridges DuckDB → Kafka, enablin
 
 - Creates a **per-request Kafka consumer** that streams events to the client
 - Reuses a single module-scoped `Kafka` client (`getKafka()` in `kafka-producer.js`) — one connection pool / metadata loop, not one-per-request
-- Uses the admin API (`admin.createTopics`) to ensure the topic exists before subscribing
+- Superusers may auto-create a missing topic (`admin.createTopics`); other keys subscribe only to topics that already exist
+- Requires read access to the mapped lake table when that table already exists
 - Polls metadata until the partition leader is available (up to 30 retries, 1s apart)
-- Calls `publishTableToTopic()` asynchronously to replay DuckDB rows into the topic; cancelled via `isCancelled` if the client disconnects mid-dump
+- Writes historic DuckDB rows directly to the SSE stream, then starts the live consumer
 - Sends a `dump-complete` SSE event after the DuckDB dump finishes
 - Query parameters:
 

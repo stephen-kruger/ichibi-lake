@@ -8,7 +8,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { parseIngestMode } from '../src/ingest.js';
+import { parseIngestMode, describeIngest } from '../src/ingest.js';
 import { normaliseKeyList, assertKeysMatchColumns } from '../src/table-keys.js';
 import { parseIngestModes, topicIngestMode } from '../src/kafka-consumer.js';
 
@@ -28,6 +28,14 @@ function test(name, fn) {
 const status = (fn) => { try { fn(); return 200; } catch (e) { return e.statusCode; } };
 
 console.log('\ningest mode / key parsing\n');
+
+test('describeIngest reports skipped columns', () => {
+    const text = describeIngest({
+        table: 'events', mode: 'append', inserted: 2,
+        skippedColumns: [{ name: 'meta', reason: 'type conflict' }],
+    });
+    assert.match(text, /skipped column\(s\): meta/);
+});
 
 test('parseIngestMode defaults to append and validates', () => {
     assert.equal(parseIngestMode(undefined), 'append');

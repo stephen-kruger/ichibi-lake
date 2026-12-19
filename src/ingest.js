@@ -93,6 +93,7 @@ async function evolveSchema(conn, tableName, sourceSql) {
         .filter(c => c.name !== SEQ_COL);
 
     const writable = [];
+    const skippedColumns = [];
     let schemaChanged = false;
     for (const col of incoming) {
         const existingType = existingCols.get(col.name);
@@ -100,6 +101,7 @@ async function evolveSchema(conn, tableName, sourceSql) {
             const resolution = resolveTypeConflict(existingType, col.type);
             if (resolution.action === 'skip') {
                 console.warn(`[Schema Evolution] Skipping column "${col.name}" in ${tableName} for this batch: ${resolution.reason}`);
+                skippedColumns.push({ name: col.name, reason: resolution.reason });
                 continue;
             }
             if (resolution.action === 'widen') {
@@ -108,7 +110,9 @@ async function evolveSchema(conn, tableName, sourceSql) {
                     await conn.run(`ALTER TABLE ${q(tableName)} ALTER COLUMN ${q(col.name)} SET DATA TYPE ${resolution.newType}`);
                     schemaChanged = true;
                 } catch (alterErr) {
-                    console.warn(`[Schema Evolution] Skipping column "${col.name}" in ${tableName} for this batch: ALTER failed (${alterErr.message || alterErr})`);
+                    const reason = `ALTER failed (${alterErr.message || alterErr})`;
+                    console.warn(`[Schema Evolution] Skipping column "${col.name}" in ${tableName} for this batch: ${reason}`);
+                    skippedColumns.push({ name: col.name, reason });
                     continue;
                 }
             }
@@ -118,7 +122,9 @@ async function evolveSchema(conn, tableName, sourceSql) {
                 await conn.run(`ALTER TABLE ${q(tableName)} ADD COLUMN ${q(col.name)} ${col.type}`);
                 schemaChanged = true;
             } catch (addErr) {
-                console.warn(`[Schema Evolution] Skipping new column "${col.name}" in ${tableName} for this batch: ADD COLUMN failed (${addErr.message || addErr})`);
+                const reason = `ADD COLUMN failed (${addErr.message || addErr})`;
+                console.warn(`[Schema Evolution] Skipping new column "${col.name}" in ${tableName} for this batch: ${reason}`);
+                skippedColumns.push({ name: col.name, reason });
                 continue;
             }
         }
@@ -132,7 +138,7 @@ async function evolveSchema(conn, tableName, sourceSql) {
             [tableName], [VARCHAR]);
         console.log(`[Schema Evolution] New schema for ${tableName}:\n${formatSchemaDefinition(tableName, schemaRows)}`);
     }
-    return { incoming: new Set(incoming.map(c => c.name)), writable };
+    return { incoming: new Set(incoming.map(c => c.name)), writable, skippedColumns };
 }
 
 /** SELECT that keeps one row per key (see the module comment for which). */
@@ -245,7 +251,7 @@ export async function ingestRows(tableName, rows, {
     }
 
     const filePath = path.join(process.cwd(), `${tempPrefix}_${randomUUID()}.json`);
-    const result = { table: tableName, mode, created: false, received: rows.length, inserted: 0, updated: 0, skipped: 0, duplicates: 0, keys: [] };
+    const result = { table: tableName, mode, created: false, received: rows.length, inserted: 0, updated: 0, skipped: 0, duplicates: 0, keys: [], skippedColumns: [] };
     try {
         // Write incrementally to avoid holding a second copy of the batch.
         const fh = await fs.open(filePath, 'w');
@@ -317,7 +323,8 @@ export async function ingestRows(tableName, rows, {
                 }
             }
 
-            const { incoming, writable } = await evolveSchema(conn, tableName, sourceSql);
+            const { incoming, writable, skippedColumns } = await evolveSchema(conn, tableName, sourceSql);
+            result.skippedColumns = skippedColumns;
 
             if (!keyed) {
                 await conn.run(`INSERT INTO ${q(tableName)} BY NAME SELECT ${writable.map(q).join(', ')} FROM (${sourceSql})`);
@@ -372,8 +379,11 @@ export async function ingestRows(tableName, rows, {
 
 /** One-line summary for responses and logs. */
 export function describeIngest(r) {
-    if (r.mode === 'append') return `Inserted ${r.inserted} records into ${r.table}`;
+    const skippedCols = r.skippedColumns?.length
+        ? `; skipped column(s): ${r.skippedColumns.map(c => c.name).join(', ')}`
+        : '';
+    if (r.mode === 'append') return `Inserted ${r.inserted} records into ${r.table}${skippedCols}`;
     const dup = r.duplicates ? `, ${r.duplicates} duplicate key(s) in the batch collapsed` : '';
-    if (r.mode === 'upsert') return `Upserted ${r.received} records into ${r.table}: ${r.inserted} inserted, ${r.updated} updated${dup}`;
-    return `Deduplicated ${r.received} records into ${r.table}: ${r.inserted} inserted, ${r.skipped} skipped (key exists)${dup}`;
+    if (r.mode === 'upsert') return `Upserted ${r.received} records into ${r.table}: ${r.inserted} inserted, ${r.updated} updated${dup}${skippedCols}`;
+    return `Deduplicated ${r.received} records into ${r.table}: ${r.inserted} inserted, ${r.skipped} skipped (key exists)${dup}${skippedCols}`;
 }
