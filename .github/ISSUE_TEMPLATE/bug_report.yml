@@ -10,8 +10,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: Git tag, image tag, or the version field from package.json (for example 1.7.1.7).
-      placeholder: 1.7.1.7
+      description: Git tag, image tag, or the version field from package.json (for example 1.7.1.8).
+      placeholder: 1.7.1.8
     validations:
       required: true
   - type: dropdown

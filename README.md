@@ -1,4 +1,4 @@
-# ichibi-lake Gateway v1.7.1.7
+# ichibi-lake Gateway v1.7.1.8
 
 [![CI](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml/badge.svg)](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml)
 
@@ -34,7 +34,7 @@ docker compose -f docker/compose.yaml up -d
 | Admin console | [http://localhost:3333/console](http://localhost:3333/console) |
 | Development API key | `ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13` |
 
-Replace that key before any shared deployment. Local Compose sets `ICHIBI_ALLOW_DEV_DEFAULTS=1` so the published test key and default Postgres password still start; the gateway refuses those defaults when the flag is unset. First-run console setup, a from-source build, and native Node.js are in [§1](#1-quick-start) and [§4](#4-deployment). Everything after the table of contents is the reference.
+Replace that key before any shared deployment. The gateway logs a `[Security] WARNING` when the published test key or a remote default Postgres password is still in use, and continues booting so existing deployments and `docker run` keep working. Set `ICHIBI_STRICT_CREDENTIALS=1` to refuse those defaults instead. Local Compose sets `ICHIBI_ALLOW_DEV_DEFAULTS=1` to silence the warning. First-run console setup, a from-source build, and native Node.js are in [§1](#1-quick-start) and [§4](#4-deployment). Everything after the table of contents is the reference.
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
 
@@ -226,7 +226,8 @@ Used when `DUCKLAKE_DATA_PATH` is an `s3://` URL. S3-compatible stores (MinIO, C
 | :--- | :--- | :--- |
 | `API_KEYS` | — | Comma-separated list of valid API keys (preferred). Each request must pass one via the `x-api-key` header. When no RBAC variables are set, these keys are promoted to RBAC superusers at startup. Also manageable on the console's **API Keys** page. |
 | `API_KEY` | — | Single API key (fallback if `API_KEYS` is unset) |
-| `ICHIBI_ALLOW_DEV_DEFAULTS` | unset (refuse) | Set to `1` to allow the published development API key and the default Postgres password `postgres`. Local Compose and `docker/.env.example` set this. Unset it and replace those credentials before any shared deployment. |
+| `ICHIBI_ALLOW_DEV_DEFAULTS` | unset | Set to `1` to silence the startup warning for the published development API key and a remote default Postgres password `postgres`. Local Compose and `docker/.env.example` set this. The bundled loopback Postgres (`127.0.0.1`) never triggers that warning. |
+| `ICHIBI_STRICT_CREDENTIALS` | unset (warn and continue) | Set to `1` to refuse startup when the published development API key or a remote default Postgres password is still in use. |
 
 **RBAC (Role-Based Access Control) — optional, adds role-based authorization on top of API keys:**
 
@@ -435,7 +436,7 @@ pm2 startup
 
 ### 4.3 Production Checklist
 
-- **Change API keys** — Set `API_KEYS` to your own values (never use the test key) and unset `ICHIBI_ALLOW_DEV_DEFAULTS`
+- **Change API keys** — Set `API_KEYS` to your own values (never use the test key), unset `ICHIBI_ALLOW_DEV_DEFAULTS`, and optionally set `ICHIBI_STRICT_CREDENTIALS=1` so the gateway refuses leftover development defaults
 - **Tune `JSON_BODY_LIMIT`** — Match your expected payload size; too large invites OOM
 - **Tune `MAX_BATCH_SIZE`** — Prevent a single upload from exhausting memory
 - **Postgres logs** — The compose.yaml configures Postgres with conservative logging (no per-query logging, 2-second slow-query threshold, 7-day log rotation)
@@ -558,7 +559,7 @@ The image is **self-contained**: besides the gateway it bundles Postgres 18 (the
 | Tag | Published for |
 | :--- | :--- |
 | `ghcr.io/stephen-kruger/ichibi-lake:latest` | the latest commit on `main` |
-| `ghcr.io/stephen-kruger/ichibi-lake:1.7.1.7` | the git tag `v1.7.1.7` (releases) |
+| `ghcr.io/stephen-kruger/ichibi-lake:1.7.1.8` | the git tag `v1.7.1.8` (releases) |
 | `ghcr.io/stephen-kruger/ichibi-lake:sha-<commit>` | every published commit |
 
 **Standalone.** Mount a volume at `/data`: lake files, blobs, console storage settings, Postgres and Kafka all live there.

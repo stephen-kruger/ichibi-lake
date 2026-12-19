@@ -13,11 +13,12 @@ Notable changes to ichibi-lake, taken from the git tags through `v1.7.1.5`. The 
 - Non-superuser reads of a table the caller cannot access now return 404 (`Table "<name>" not found`), matching a missing table, so guessed names cannot be probed. Write denials stay 403 when the caller can already read the table.
 - Kafka SSE requires read access to the mapped table, dumps historic rows before live messages, and auto-creates topics only for superusers.
 - GraphQL `{ tables }` returns only tables the caller can read. `GET /graphs` redacts definitions for non-superusers.
-- The gateway refuses the published development API key and the default Postgres password unless `ICHIBI_ALLOW_DEV_DEFAULTS=1`.
+- The gateway warns at startup when the published development API key or a remote default Postgres password is still in use. Set `ICHIBI_STRICT_CREDENTIALS=1` to refuse those defaults. The bundled loopback Postgres password is not treated as a credential problem.
 - Kafka consumer offsets commit only after a successful ingest. Failed or unparsable batches are retried, or sent to `KAFKA_DLQ_TOPIC` when that is set.
 
 ### Fixed
 
+- The published image no longer exits on startup when the bundled or existing Postgres password is the default `postgres` and `ICHIBI_ALLOW_DEV_DEFAULTS` is unset. That check put `docker run` and older Compose files into a restart loop.
 - `GET /tables/:tableName/acl` no longer double-parses ACL key lists.
 - RBAC per-table permission cache entries are evicted immediately when a user's grants change.
 - Filesystem blob upload, download and delete stay inside `BLOBS_PATH`.
