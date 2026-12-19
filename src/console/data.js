@@ -231,8 +231,10 @@ export async function listTables() {
         for (const c of cols) {
             if (isSystemTable(c.table_name)) continue;
             let rowCount = null;
-            try { rowCount = Number(await scalar(conn, `SELECT count(*) FROM ${quoteIdent(c.table_name)}`)); } catch { /* unreadable */ }
-            out.push({ name: c.table_name, columns: Number(c.columns), rows: rowCount });
+            let countError = false;
+            try { rowCount = Number(await scalar(conn, `SELECT count(*) FROM ${quoteIdent(c.table_name)}`)); }
+            catch { countError = true; }
+            out.push({ name: c.table_name, columns: Number(c.columns), rows: rowCount, countError });
         }
         return out;
     });

@@ -17,6 +17,11 @@ import { intervalToCron } from '../src/console/store.js';
 import { normaliseType, quoteIdent, quoteLiteral, buildWhere, wideningTargets, isEditableType, cleanDuckDbError, detectImportFormat } from '../src/console/data.js';
 import { compareVersions, checkForUpdate, resetUpdateCheckCache } from '../src/console/version.js';
 import { csvField } from '../src/export.js';
+import { trustProxyEnabled, requestIsSecure, clientIpFromRequest } from '../src/console/proxy.js';
+import { normaliseAuditQuery } from '../src/console/audit-query.js';
+import { graphTables, getGraph } from '../src/console/graphs-admin.js';
+import { normaliseKeyList, normalisePermission, keyId } from '../src/console/access.js';
+import { sampleRowsForRole, sharePolicyForRole } from '../src/console/ai.js';
 
 let passed = 0, failed = 0;
 
@@ -470,6 +475,75 @@ async function run() {
         resetUpdateCheckCache();
         const garbage = await checkForUpdate('1.0', { fetchImpl: fakeFetch('<html>', { n: 0 }), now: 0 });
         assert.equal(garbage.latest, null);
+    });
+
+    console.log('\n▸ console: reverse proxy, audit query, graphs, access, AI share policy');
+    await test('TRUST_PROXY accepts common truthy values', () => {
+        assert.equal(trustProxyEnabled({ TRUST_PROXY: 'true' }), true);
+        assert.equal(trustProxyEnabled({ TRUST_PROXY: '1' }), true);
+        assert.equal(trustProxyEnabled({ TRUST_PROXY: 'yes' }), true);
+        assert.equal(trustProxyEnabled({}), false);
+        assert.equal(trustProxyEnabled({ TRUST_PROXY: 'false' }), false);
+    });
+    await test('Secure cookies follow X-Forwarded-Proto only when TRUST_PROXY is set', () => {
+        const req = { secure: false, headers: { 'x-forwarded-proto': 'https, http' }, get: (n) => req.headers[n.toLowerCase()] };
+        assert.equal(requestIsSecure(req, {}), false);
+        assert.equal(requestIsSecure(req, { TRUST_PROXY: 'true' }), true);
+        assert.equal(requestIsSecure({ secure: true, headers: {}, get: () => '' }, {}), true);
+        assert.equal(requestIsSecure({ secure: false, headers: { 'x-forwarded-proto': 'http' }, get(n) { return this.headers[n.toLowerCase()]; } }, { TRUST_PROXY: 'true' }), false);
+    });
+    await test('login throttle IP uses X-Forwarded-For only when TRUST_PROXY is set', () => {
+        const req = {
+            ip: '10.0.0.2',
+            socket: { remoteAddress: '10.0.0.2' },
+            headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.2' },
+            get(n) { return this.headers[n.toLowerCase()]; },
+        };
+        assert.equal(clientIpFromRequest(req, {}), '10.0.0.2');
+        assert.equal(clientIpFromRequest(req, { TRUST_PROXY: '1' }), '203.0.113.9');
+    });
+    await test('audit queries are bounded and trimmed', () => {
+        assert.deepEqual(normaliseAuditQuery({}), { limit: 50, offset: 0, q: '', username: '', action: '' });
+        assert.equal(normaliseAuditQuery({ limit: 5000 }).limit, 1000);
+        assert.equal(normaliseAuditQuery({ limit: 0 }).limit, 50);
+        assert.equal(normaliseAuditQuery({ offset: -3 }).offset, 0);
+        assert.equal(normaliseAuditQuery({ q: '  login  ' }).q, 'login');
+        assert.equal(normaliseAuditQuery({ q: 'x'.repeat(300) }).q.length, 200);
+    });
+    await test('graph definitions expose vertex and edge tables', () => {
+        const tables = graphTables({
+            vertexTables: ['people', { name: 'cities', label: 'City' }],
+            edgeTables: [{ name: 'lives_in', source: 'people', destination: 'cities' }],
+        });
+        assert.deepEqual(tables.vertices, ['people', 'cities']);
+        assert.deepEqual(tables.edges, [{ name: 'lives_in', source: 'people', destination: 'cities' }]);
+        assert.deepEqual(graphTables(null), { vertices: [], edges: [] });
+    });
+    await test('invalid graph names are rejected', async () => {
+        await assert.rejects(() => getGraph('no-dashes'), /Invalid graph name/);
+    });
+    await test('ACL key lists and RBAC permissions are validated', () => {
+        assert.deepEqual(normaliseKeyList([' a ', 'a', '', 'b']), ['a', 'b']);
+        assert.throws(() => normaliseKeyList('nope'), /array/);
+        assert.equal(normalisePermission('deny'), 'deny');
+        assert.throws(() => normalisePermission('admin'), /allow_read/);
+        assert.equal(keyId('abc').length, 16);
+    });
+    await test('viewers never share sample rows with the model', () => {
+        assert.equal(sampleRowsForRole('viewer', 20), 0);
+        assert.equal(sampleRowsForRole('admin', 20), 20);
+        assert.equal(sharePolicyForRole('viewer').sharesSampleRows, false);
+        assert.equal(sharePolicyForRole('admin').sharesSampleRows, true);
+        assert.match(sharePolicyForRole('viewer').summary, /Sample data values are not sent/);
+    });
+    await test('console sections include graphs and table access', () => {
+        const ids = SECTIONS.map(s => s.id);
+        assert.ok(ids.includes('graphs'));
+        assert.ok(ids.includes('table-access'));
+    });
+    await test('session TTL is marked as applying to new logins', () => {
+        assert.equal(getSettingDef('CONSOLE_SESSION_TTL_HOURS').effect, 'new-logins');
+        assert.equal(getSettingDef('TRUST_PROXY').editable, false);
     });
 }
 

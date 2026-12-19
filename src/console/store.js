@@ -7,6 +7,7 @@ import { randomBytes } from 'crypto';
 import { execute, executeWithParams, VARCHAR, BIGINT, BOOLEAN, CONSOLE_CATALOG } from '../db.js';
 import { SETTINGS, getSettingDef } from './registry.js';
 import { isTransactionConflict, retryOnConflict } from '../conflict.js';
+import { normaliseAuditQuery } from './audit-query.js';
 
 // Console tables live in their own catalog (see CONSOLE_CATALOG in src/db.js),
 // which the user-query instance never attaches.
@@ -695,9 +696,41 @@ export async function audit(username, action, detail = '', ip = '') {
     }
 }
 
-export async function listAudit(limit = 200) {
-    const n = Math.max(1, Math.min(1000, Number(limit) || 200));
-    return execute(`SELECT ${ts('ts')}, username, action, detail, ip FROM ${AUDIT} a ORDER BY a.ts DESC LIMIT ${n}`);
+export async function listAudit(query = {}) {
+    const { limit, offset, q, username, action } = normaliseAuditQuery(
+        query && typeof query === 'object' ? query : { limit: query });
+    const where = [];
+    const params = [];
+    const types = [];
+    if (username) {
+        where.push('lower(username) = lower(?)');
+        params.push(username);
+        types.push(VARCHAR);
+    }
+    if (action) {
+        where.push('action = ?');
+        params.push(action);
+        types.push(VARCHAR);
+    }
+    if (q) {
+        where.push(`(username ILIKE ? ESCAPE '\\' OR action ILIKE ? ESCAPE '\\' OR detail ILIKE ? ESCAPE '\\' OR ip ILIKE ? ESCAPE '\\')`);
+        const like = `%${q.replace(/[\\%_]/g, ch => `\\${ch}`)}%`;
+        params.push(like, like, like, like);
+        types.push(VARCHAR, VARCHAR, VARCHAR, VARCHAR);
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const countRows = params.length
+        ? await executeWithParams(`SELECT count(*) AS n FROM ${AUDIT} ${clause}`, params, types)
+        : await execute(`SELECT count(*) AS n FROM ${AUDIT}`);
+    const total = Number(countRows[0]?.n || 0);
+    const entries = params.length
+        ? await executeWithParams(
+            `SELECT ${ts('ts')}, username, action, detail, ip FROM ${AUDIT} ${clause} ORDER BY ts DESC LIMIT ${limit} OFFSET ${offset}`,
+            params, types)
+        : await execute(`SELECT ${ts('ts')}, username, action, detail, ip FROM ${AUDIT} ORDER BY ts DESC LIMIT ${limit} OFFSET ${offset}`);
+    const users = (await execute(`SELECT DISTINCT username FROM ${AUDIT} WHERE username <> '' ORDER BY username`)).map(r => r.username);
+    const actions = (await execute(`SELECT DISTINCT action FROM ${AUDIT} WHERE action <> '' ORDER BY action`)).map(r => r.action);
+    return { entries, total, limit, offset, users, actions };
 }
 
 // --- Saved AI functions -------------------------------------------------------------

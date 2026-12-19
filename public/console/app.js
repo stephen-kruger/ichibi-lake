@@ -108,13 +108,20 @@ class ApiError extends Error {
     constructor(status, message) { super(message); this.status = status; }
 }
 
-async function api(method, path, body) {
-    const res = await fetch(`api${path}`, {
-        method,
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-Console-Request': '1' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-    });
+async function api(method, path, body, opts = {}) {
+    let res;
+    try {
+        res = await fetch(`api${path}`, {
+            method,
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Console-Request': '1' },
+            body: body === undefined ? undefined : JSON.stringify(body),
+            signal: opts.signal,
+        });
+    } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        throw err;
+    }
     let data = {};
     try { data = await res.json(); } catch { /* empty body */ }
     if (res.status === 401 && path !== '/login' && path !== '/state' && state.user) {
@@ -223,7 +230,16 @@ async function render() {
     root.replaceChildren();
     if (state.setupRequired) return root.appendChild(renderSetup());
     if (!state.user) return root.appendChild(renderLogin());
-    await loadSections();
+    try {
+        await loadSections();
+    } catch (err) {
+        root.appendChild(h('div', { class: 'auth' }, h('div', { class: 'auth-card' },
+            h('img', { src: 'logo-320.png', alt: 'ichibi-lake', class: 'logo' }),
+            h('h1', {}, 'Console unavailable'),
+            h('div', { class: 'callout error' }, err.message || 'Unable to load the console. The gateway may still be starting.'),
+            h('button', { class: 'btn primary block', type: 'button', onclick: () => render() }, 'Retry'))));
+        return;
+    }
     root.appendChild(renderShell());
     await renderSection();
 }
@@ -263,7 +279,10 @@ function renderSetup() {
             await render();
         });
     } },
-    h('div', { class: 'callout info' }, 'First-time setup. The setup code is printed in the gateway log when it starts (or is the value of CONSOLE_SETUP_TOKEN).'),
+    h('div', { class: 'callout info' },
+        'First-time setup. Find the setup code in the gateway log: run ',
+        h('span', { class: 'mono' }, 'docker logs ichibi-lake'),
+        ' (or the log of the process that started the gateway). If CONSOLE_SETUP_TOKEN is set in docker/.env, enter that value instead.'),
     field('Setup code', code),
     field('Admin username', username),
     field('Password', password, 'At least 10 characters.'),
@@ -376,8 +395,16 @@ function pageHeader(title, description, ...actions) {
         actions.length ? h('div', { class: 'page-actions' }, actions) : null);
 }
 
+let leaveSection = null;
+
+function onLeaveSection(fn) { leaveSection = fn; }
+
 async function renderSection() {
     if (!mainEl) return;
+    if (leaveSection) {
+        try { leaveSection(); } catch { /* ignore cleanup errors */ }
+        leaveSection = null;
+    }
     const id = currentSectionId();
     const section = state.sections.find(s => s.id === id);
     shellEl.classList.remove('menu-open');
@@ -393,6 +420,7 @@ async function renderSection() {
         isAdmin: state.user.role === 'admin',
         settings: (sectionId) => state.settings.filter(s => s.section === sectionId),
         reload: () => renderSection(),
+        onLeave: onLeaveSection,
     };
     const renderer = views.get(id) || (section.kind === 'settings' ? renderSettingsSection : null);
     mainEl.replaceChildren(h('div', { class: 'muted' }, 'Loading…'));
@@ -467,8 +495,10 @@ function settingControl(setting, isAdmin, onSaved) {
 
     const meta = [];
     meta.push(sourceBadge(setting));
-    if (setting.editable) meta.push(' ', h('span', { class: 'badge live' }, 'applies immediately'));
-    else meta.push(' ', h('span', { class: 'muted' }, 'Read-only here: change in docker/.env and restart.'));
+    if (setting.editable) {
+        const effect = setting.effect === 'new-logins' ? 'applies to new logins' : 'applies immediately';
+        meta.push(' ', h('span', { class: 'badge live' }, effect));
+    } else meta.push(' ', h('span', { class: 'muted' }, 'Read-only here: change in docker/.env and restart.'));
     if (setting.source === 'console' && setting.envValue !== null) meta.push(h('div', {}, `docker/.env value: ${setting.envValue || '(empty)'}`));
 
     return h('div', { class: 'control' }, row, h('div', { class: 'meta' }, meta));
@@ -654,16 +684,22 @@ registerView('rbac-users', async (ctx) => {
 
     const name = h('input', { type: 'text', placeholder: 'e.g. ingestion-service', required: true });
     const email = h('input', { type: 'email', placeholder: 'optional' });
-    const role = h('select', {}, RBAC_ROLES.map(r => h('option', { value: r, selected: r === 'reader' }, r)));
+    const createRoles = RBAC_ROLES.map(r => {
+        const box = h('input', { type: 'checkbox', checked: r === 'reader' });
+        return { role: r, box, el: h('label', { class: 'checkbox' }, box, r) };
+    });
     const create = h('button', { class: 'btn primary', type: 'submit' }, icon('plus'), 'Create user');
     const form = h('form', { class: 'inline-form', onsubmit: (e) => {
         e.preventDefault();
         withBusy(create, async () => {
-            const res = await api('POST', '/rbac/users', { name: name.value.trim(), email: email.value.trim(), roles: [role.value] });
+            const roles = createRoles.filter(x => x.box.checked).map(x => x.role);
+            const res = await api('POST', '/rbac/users', { name: name.value.trim(), email: email.value.trim(), roles });
             await showSecretOnce('New user API key', res.apiKey, `API key for "${name.value.trim()}". Copy it now; it will not be shown again.`);
             ctx.reload();
         });
-    } }, field('Name', name), field('Email', email), field('Role', role), h('div', { class: 'field action' }, create));
+    } }, field('Name', name), field('Email', email),
+        h('div', { class: 'field' }, h('label', {}, 'Roles'), h('div', { class: 'role-picks' }, createRoles.map(x => x.el))),
+        h('div', { class: 'field action' }, create));
 
     const MANAGED = {
         env: { badge: 'docker/.env', title: 'Defined by RBAC_SUPERUSERS / RBAC_USERS in docker/.env and re-applied on every restart. Change it there.' },
@@ -672,13 +708,17 @@ registerView('rbac-users', async (ctx) => {
     const rows = data.users.map(u => {
         const managed = MANAGED[u.managedBy] || null;
         const locked = !ctx.isAdmin || !!managed;
-        const roleSelect = h('select', { disabled: locked, title: managed ? managed.title : undefined },
-            h('option', { value: '', selected: u.roles.length === 0 }, '(none)'),
-            RBAC_ROLES.map(r => h('option', { value: r, selected: u.roles[0] === r }, r)));
-        roleSelect.addEventListener('change', () => withBusy(roleSelect, async () => {
-            await api('PATCH', `/rbac/users/${u.id}`, { roles: roleSelect.value ? [roleSelect.value] : [] });
-            toast('Role updated', 'success');
+        const roleBoxes = RBAC_ROLES.map(r => {
+            const box = h('input', { type: 'checkbox', checked: u.roles.includes(r), disabled: locked, title: managed ? managed.title : undefined });
+            return { role: r, box, el: h('label', { class: 'checkbox' }, box, r) };
+        });
+        const saveRoles = h('button', { class: 'btn small', type: 'button', disabled: locked, title: managed ? managed.title : undefined }, 'Save roles');
+        saveRoles.addEventListener('click', () => withBusy(saveRoles, async () => {
+            const roles = roleBoxes.filter(x => x.box.checked).map(x => x.role);
+            await api('PATCH', `/rbac/users/${u.id}`, { roles });
+            toast('Roles updated', 'success');
         }));
+        const extraRoles = u.roles.filter(r => !RBAC_ROLES.includes(r));
         const toggle = h('button', { class: `btn small ${u.active ? 'danger' : ''}`, type: 'button', disabled: locked, title: managed ? managed.title : undefined }, u.active ? 'Deactivate' : 'Activate');
         toggle.addEventListener('click', () => withBusy(toggle, async () => {
             await api('PATCH', `/rbac/users/${u.id}`, { active: !u.active });
@@ -687,7 +727,9 @@ registerView('rbac-users', async (ctx) => {
         }));
         return h('tr', {},
             h('td', {}, h('div', {}, u.name || h('span', { class: 'muted' }, '(unnamed)')), h('div', { class: 'mono muted' }, u.masked)),
-            h('td', {}, roleSelect, u.roles.length > 1 ? h('div', { class: 'muted' }, `also: ${u.roles.slice(1).join(', ')}`) : null),
+            h('td', {}, h('div', { class: 'role-picks' }, roleBoxes.map(x => x.el)),
+                extraRoles.length ? h('div', { class: 'muted' }, `also: ${extraRoles.join(', ')}`) : null,
+                locked ? null : saveRoles),
             h('td', {}, h('span', { class: `badge ${u.active ? 'ok' : 'off'}` }, u.active ? 'active' : 'inactive')),
             h('td', {}, managed
                 ? (u.managedBy === 'api-keys' ? h('a', { href: '#/api-keys', class: 'badge env', title: managed.title }, managed.badge) : h('span', { class: 'badge env', title: managed.title }, managed.badge))
@@ -696,12 +738,12 @@ registerView('rbac-users', async (ctx) => {
     });
 
     return [
-        pageHeader('RBAC Users', 'Role-based API users. Superusers can read and write every table; writers and readers follow per-table ACLs. Users defined in docker/.env or the API Keys list are re-applied on every restart, so they are read-only here.'),
+        pageHeader('RBAC Users', 'Role-based API users. Superusers, writers and readers can access every table unless a per-table deny is set. Writers can write; readers can read. Per-table allow_read / allow_write overrides grant extra access, and table ACLs still apply as a fallback. Manage those on the Table Access page. Users defined in docker/.env or the API Keys list are re-applied on every restart, so they are read-only here.'),
         ctx.isAdmin ? h('div', { class: 'card' }, h('div', { class: 'card-header' }, h('h2', {}, 'New user')), h('div', { class: 'card-body' }, form)) : null,
         h('div', { class: 'card' },
             h('div', { class: 'card-body flush table-wrap' },
                 rows.length
-                    ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'User'), h('th', {}, 'Role'), h('th', {}, 'Status'), h('th', {}, 'Managed in'), h('th', {}, ''))), h('tbody', {}, rows))
+                    ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'User'), h('th', {}, 'Roles'), h('th', {}, 'Status'), h('th', {}, 'Managed in'), h('th', {}, ''))), h('tbody', {}, rows))
                     : h('div', { class: 'empty' }, 'No RBAC users yet.'))),
     ];
 });
@@ -729,12 +771,20 @@ registerView('logins', async (ctx) => {
     const rows = data.users.map(u => {
         const self = u.username.toLowerCase() === ctx.user.username.toLowerCase();
         const roleSelect = h('select', { disabled: !ctx.isAdmin }, data.roles.map(r => h('option', { value: r, selected: r === u.role }, r)));
-        roleSelect.addEventListener('change', () => withBusy(roleSelect, async () => {
-            try {
-                await api('PATCH', `/logins/${encodeURIComponent(u.username)}`, { role: roleSelect.value });
-                toast('Role updated', 'success');
-            } finally { ctx.reload(); }
-        }));
+        roleSelect.addEventListener('change', async () => {
+            const next = roleSelect.value;
+            if (next === u.role) return;
+            const ok = await confirmDialog('Change login role',
+                `Change ${u.username} from ${u.role} to ${next}? Admins can change settings; viewers have read-only access.`,
+                { confirmLabel: 'Change role' });
+            if (!ok) { roleSelect.value = u.role; return; }
+            await withBusy(roleSelect, async () => {
+                try {
+                    await api('PATCH', `/logins/${encodeURIComponent(u.username)}`, { role: next });
+                    toast('Role updated', 'success');
+                } finally { ctx.reload(); }
+            });
+        });
         const resetPw = h('button', { class: 'btn small', type: 'button', disabled: !ctx.isAdmin }, 'Reset password');
         resetPw.addEventListener('click', async () => {
             const input = h('input', { type: 'password', autocomplete: 'new-password', minlength: 10 });
@@ -776,22 +826,66 @@ registerView('logins', async (ctx) => {
 // Audit log
 // ---------------------------------------------------------------------------
 
+const auditState = { q: '', username: '', action: '', offset: 0, limit: 50 };
+
 registerView('audit', async () => {
-    const data = await api('GET', '/audit?limit=300');
+    const params = new URLSearchParams({
+        limit: String(auditState.limit),
+        offset: String(auditState.offset),
+    });
+    if (auditState.q) params.set('q', auditState.q);
+    if (auditState.username) params.set('username', auditState.username);
+    if (auditState.action) params.set('action', auditState.action);
+    const data = await api('GET', `/audit?${params}`);
+    const search = h('input', { type: 'text', placeholder: 'Search user, action, detail or IP', value: auditState.q });
+    const userSel = h('select', {}, h('option', { value: '' }, 'All users'),
+        (data.users || []).map(u => h('option', { value: u, selected: u === auditState.username }, u)));
+    const actionSel = h('select', {}, h('option', { value: '' }, 'All actions'),
+        (data.actions || []).map(a => h('option', { value: a, selected: a === auditState.action }, a)));
+    const apply = () => {
+        auditState.q = search.value.trim();
+        auditState.username = userSel.value;
+        auditState.action = actionSel.value;
+        auditState.offset = 0;
+        renderSection();
+    };
+    search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+    userSel.addEventListener('change', apply);
+    actionSel.addEventListener('change', apply);
+    const filterBtn = h('button', { class: 'btn', type: 'button', onclick: apply }, icon('search'), 'Search');
     const rows = data.entries.map(e => h('tr', {},
         h('td', { class: 'muted' }, fmtDate(e.ts)),
         h('td', {}, e.username || '—'),
         h('td', { class: 'mono' }, e.action),
         h('td', {}, e.detail || ''),
         h('td', { class: 'muted mono' }, e.ip || '')));
+    const total = data.total ?? data.entries.length;
+    const from = total === 0 ? 0 : auditState.offset + 1;
+    const to = Math.min(total, auditState.offset + data.entries.length);
+    const prev = h('button', { class: 'btn small', type: 'button', disabled: auditState.offset <= 0, onclick: () => {
+        auditState.offset = Math.max(0, auditState.offset - auditState.limit);
+        renderSection();
+    } }, 'Previous');
+    const next = h('button', { class: 'btn small', type: 'button', disabled: auditState.offset + data.entries.length >= total, onclick: () => {
+        auditState.offset += auditState.limit;
+        renderSection();
+    } }, 'Next');
     return [
-        pageHeader('Audit Log', 'Recent console activity across all instances (newest first).',
+        pageHeader('Audit Log', 'Console activity across all instances (newest first). Search, filter and page through the log.',
             h('button', { class: 'btn', type: 'button', onclick: () => renderSection() }, icon('refresh'), 'Refresh')),
+        h('div', { class: 'card' },
+            h('div', { class: 'card-body' },
+                h('div', { class: 'audit-filters' },
+                    field('Search', search), field('User', userSel), field('Action', actionSel),
+                    h('div', { class: 'field action' }, filterBtn)))),
         h('div', { class: 'card' },
             h('div', { class: 'card-body flush table-wrap' },
                 rows.length
                     ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'User'), h('th', {}, 'Action'), h('th', {}, 'Detail'), h('th', {}, 'IP'))), h('tbody', {}, rows))
-                    : h('div', { class: 'empty' }, 'No activity recorded yet.'))),
+                    : h('div', { class: 'empty' }, total ? 'No entries match the current filters.' : 'No activity recorded yet.')),
+            h('div', { class: 'pager' },
+                h('div', { class: 'muted' }, total === 0 ? '0 entries' : `${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()}`),
+                h('div', { class: 'spacer' }), prev, next)),
     ];
 });
 

@@ -1137,6 +1137,41 @@ async function run() {
                 assert(actions.has(a), `missing audit action ${a}`);
             }
         });
+        await test('audit log supports search, filters and pagination', async () => {
+            const page = await admin('GET', '/audit?limit=2&offset=0');
+            assert(page.status === 200 && Array.isArray(page.data.entries) && page.data.entries.length <= 2, JSON.stringify(page.data));
+            assert(typeof page.data.total === 'number' && page.data.total >= page.data.entries.length, 'total');
+            assert(Array.isArray(page.data.users) && Array.isArray(page.data.actions), 'filter lists');
+            const filtered = await admin('GET', `/audit?username=${encodeURIComponent(adminUser)}&action=console.login&limit=10`);
+            assert(filtered.status === 200 && filtered.data.entries.every(e => e.action === 'console.login'), JSON.stringify(filtered.data.entries));
+            const search = await admin('GET', '/audit?q=console.login&limit=10');
+            assert(search.status === 200 && search.data.entries.length > 0, 'search');
+        });
+        await test('graphs and table access are listed for console admins', async () => {
+            const graphs = await admin('GET', '/graphs');
+            assert(graphs.status === 200 && Array.isArray(graphs.data.graphs), JSON.stringify(graphs.data));
+            const access = await admin('GET', '/access/tables');
+            assert(access.status === 200 && Array.isArray(access.data.tables), JSON.stringify(access.data));
+            if (access.data.tables[0]) {
+                const one = await admin('GET', `/access/tables/${access.data.tables[0].name}`);
+                assert(one.status === 200 && Array.isArray(one.data.owners) && Array.isArray(one.data.permissions), JSON.stringify(one.data));
+            }
+            const viewerName = `ci_viewer_access_${TS}`, viewerPass = `viewer-access-${TS}`;
+            await admin('POST', '/logins', { username: viewerName, password: viewerPass, role: 'viewer' });
+            try {
+                const v = client();
+                await v('POST', '/login', { username: viewerName, password: viewerPass });
+                assert((await v('GET', '/graphs')).status === 200, 'viewer graphs');
+                assert((await v('DELETE', '/graphs/anything', { confirm: 'anything' })).status === 403, 'viewer drop graph');
+                if (access.data.tables[0]) {
+                    assert((await v('PUT', `/access/tables/${access.data.tables[0].name}/acl`, { ownerKeys: ['x'], readerKeys: [] })).status === 403, 'viewer acl write');
+                }
+                const ai = await v('GET', '/ai/settings');
+                assert(ai.status === 200 && ai.data.sharePolicy && ai.data.sharePolicy.sharesSampleRows === false, JSON.stringify(ai.data.sharePolicy));
+            } finally {
+                await admin('DELETE', `/logins/${viewerName}`);
+            }
+        });
         await test('logout ends the session', async () => {
             assert((await admin('POST', '/logout')).status === 200, 'logout');
             assert((await admin('GET', '/me')).status === 401, 'expected 401 after logout');

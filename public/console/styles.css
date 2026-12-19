@@ -178,6 +178,13 @@ input[readonly] { background: var(--surface-2); color: var(--text-muted); }
 .inline-form .field { margin-bottom: 0; flex: 1 1 160px; }
 .inline-form .field.action { flex: none; }
 .checkbox { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.role-picks { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.role-picks .checkbox { font-size: 13px; }
+.count-error { color: var(--danger); font-size: 12.5px; }
+.count-error .btn { margin-left: 6px; }
+.audit-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+.audit-filters .field { margin-bottom: 0; flex: 1 1 160px; }
+.retry-row { margin-top: 8px; }
 
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border);
     background: var(--surface); color: var(--text); font: inherit; font-weight: 550; cursor: pointer; white-space: nowrap; }

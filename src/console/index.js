@@ -32,6 +32,11 @@ import {
     listUsers as listRbacUsers, getUserRoles, createUser as createRbacUser, updateUser as updateRbacUser,
     setUserRoles, isRbacConfigured, syncLegacyApiKeys,
 } from '../rbac.js';
+import { requestIsSecure, clientIpFromRequest } from './proxy.js';
+import { listGraphs, getGraph, dropGraph } from './graphs-admin.js';
+import {
+    listAccessOverview, getTableAccess, saveTableAcl, saveTablePermission, clearTablePermission,
+} from './access.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../../public/console/', import.meta.url));
 const PACKAGE = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -69,7 +74,11 @@ function httpError(statusCode, message) {
 }
 
 function clientIp(req) {
-    return req.ip || req.socket?.remoteAddress || '';
+    return clientIpFromRequest(req);
+}
+
+function cookieSecure(req) {
+    return requestIsSecure(req);
 }
 
 /**
@@ -200,7 +209,7 @@ function requireAdmin(req, res, next) {
 function issueSession(req, res, user) {
     const ttl = sessionTtlMs();
     const token = createSessionToken({ username: user.username, passwordHash: user.password_hash, ttlMs: ttl, secret: sessionSecret });
-    res.setHeader('Set-Cookie', sessionCookie(token, { maxAgeMs: ttl, secure: req.secure }));
+    res.setHeader('Set-Cookie', sessionCookie(token, { maxAgeMs: ttl, secure: cookieSecure(req) }));
 }
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -253,6 +262,7 @@ function settingPayload(def) {
         max: def.max ?? null,
         editable: !!def.editable,
         live: !!def.live,
+        effect: def.effect || (def.editable ? 'immediate' : 'restart'),
         default: def.default ?? '',
         value: secret ? maskSecret(d.value) : d.value,
         source: d.source,
@@ -329,7 +339,7 @@ export function createConsoleRouter() {
     }));
 
     api.post('/logout', (req, res) => {
-        res.setHeader('Set-Cookie', sessionCookie('', { maxAgeMs: 0, secure: req.secure }));
+        res.setHeader('Set-Cookie', sessionCookie('', { maxAgeMs: 0, secure: cookieSecure(req) }));
         res.json({ success: true });
     });
 
@@ -882,7 +892,7 @@ export function createConsoleRouter() {
         try { return typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { throw httpError(400, 'params must be a JSON object'); }
     };
 
-    api.get('/ai/settings', (req, res) => res.json(ai.settingsView()));
+    api.get('/ai/settings', (req, res) => res.json(ai.settingsView(req.consoleUser.role)));
 
     api.put('/ai/settings', requireAdmin, aiRoute(async (req, res) => {
         const changed = await ai.saveSettings(req.body?.values, req.consoleUser.username);
@@ -902,9 +912,9 @@ export function createConsoleRouter() {
 
     api.post('/ai/ask', aiRoute(async (req, res) => {
         const question = String(req.body?.question ?? '');
-        const result = await ai.ask({ question, history: req.body?.history }, { signal: abortOnClose(res) });
+        const result = await ai.ask({ question, history: req.body?.history }, { signal: abortOnClose(res), role: req.consoleUser.role });
         await audit(req, 'ai.ask', `${question.slice(0, 300)} (${result.steps.length} tool call(s), ${result.usage.total} tokens)`);
-        res.json(result);
+        res.json({ ...result, sharePolicy: ai.sharePolicyForRole(req.consoleUser.role) });
     }));
 
     // Run SQL edited in the console (from an answer or a function being edited).
@@ -967,9 +977,52 @@ export function createConsoleRouter() {
         await audit(req, 'ai.function_export', `${fn.name} as csv`);
     }));
 
+    // ---- Graphs (SQL/PGQ property graphs) -------------------------------------------------
+    api.get('/graphs', wrap(async (req, res) => {
+        res.json({ graphs: await listGraphs() });
+    }));
+
+    api.get('/graphs/:name', wrap(async (req, res) => {
+        res.json({ graph: await getGraph(req.params.name) });
+    }));
+
+    api.delete('/graphs/:name', requireAdmin, wrap(async (req, res) => {
+        if (req.body?.confirm !== req.params.name) return res.status(400).json({ error: 'Type the graph name to confirm' });
+        const result = await dropGraph(req.params.name);
+        await audit(req, 'graph.drop', result.name);
+        res.json({ success: true, ...result });
+    }));
+
+    // ---- Table access (ACLs and per-table RBAC overrides) ---------------------------------
+    api.get('/access/tables', wrap(async (req, res) => {
+        res.json(await listAccessOverview({ revealKeys: req.consoleUser.role === 'admin' }));
+    }));
+
+    api.get('/access/tables/:table', wrap(async (req, res) => {
+        res.json(await getTableAccess(req.params.table, { revealKeys: req.consoleUser.role === 'admin' }));
+    }));
+
+    api.put('/access/tables/:table/acl', requireAdmin, wrap(async (req, res) => {
+        const result = await saveTableAcl(req.params.table, req.body?.ownerKeys, req.body?.readerKeys);
+        await audit(req, 'table.acl_update', `${req.params.table}: ${result.owners.length} owner(s), ${result.readers.length} reader(s)`);
+        res.json({ success: true, ...result });
+    }));
+
+    api.put('/access/tables/:table/permissions', requireAdmin, wrap(async (req, res) => {
+        const result = await saveTablePermission(req.params.table, req.body?.userId, req.body?.permission, `console:${req.consoleUser.username}`);
+        await audit(req, 'table.permission_set', `${req.params.table}: ${req.body?.userId} ${req.body?.permission}`);
+        res.json({ success: true, ...result });
+    }));
+
+    api.delete('/access/tables/:table/permissions/:userId', requireAdmin, wrap(async (req, res) => {
+        const result = await clearTablePermission(req.params.table, req.params.userId);
+        await audit(req, 'table.permission_clear', `${req.params.table}: ${req.params.userId}`);
+        res.json({ success: true, ...result });
+    }));
+
     // ---- Audit ----------------------------------------------------------------------------
     api.get('/audit', wrap(async (req, res) => {
-        res.json({ entries: await store.listAudit(req.query.limit) });
+        res.json(await store.listAudit(req.query));
     }));
 
     api.use((req, res) => res.status(404).json({ error: 'Not found' }));

@@ -20,7 +20,8 @@
  *   table functions, only ducklake.main tables, no "_" system tables), then
  *   execution on the isolated user-query instance with its timeout and row cap.
  * - What the model sees is limited to table schemas, row counts and at most
- *   AI_SAMPLE_ROWS rows per result (0: no data values at all).
+ *   AI_SAMPLE_ROWS rows per result (0: no data values at all). Viewer logins
+ *   never send sample data values: their Ask AI requests use sampleRows = 0.
  * - Parameters in saved functions are substituted as escaped string literals
  *   before the checks above, so a value can never change the statement.
  *
@@ -84,10 +85,35 @@ export function isConfigured(cfg = aiConfig()) {
     return !!(cfg.baseUrl && cfg.model);
 }
 
+/**
+ * Viewers never send sample data values to the model: they still share table
+ * names, schemas and row counts so Ask AI can write SQL, but AI_SAMPLE_ROWS is
+ * treated as 0. Admins follow the configured sample-row limit.
+ */
+export function sampleRowsForRole(role, configured = aiConfig().sampleRows) {
+    if (role !== 'admin') return 0;
+    const n = Number(configured);
+    return Number.isFinite(n) ? n : 0;
+}
+
+export function sharePolicyForRole(role) {
+    const sampleRows = sampleRowsForRole(role);
+    return {
+        role: role === 'admin' ? 'admin' : 'viewer',
+        sampleRows,
+        sharesSchema: true,
+        sharesSampleRows: sampleRows > 0,
+        summary: sampleRows > 0
+            ? `The model receives table names, schemas, row counts and up to ${sampleRows} sample row(s) of query results.`
+            : 'The model receives table names, schemas and row counts. Sample data values are not sent.',
+    };
+}
+
 /** The AI settings for the settings page, secrets masked. */
-export function settingsView() {
+export function settingsView(role = 'admin') {
     return {
         configured: isConfigured(),
+        sharePolicy: sharePolicyForRole(role),
         settings: AI_SETTINGS.map(def => {
             const d = store.describeSetting(def);
             const secret = def.type === 'secret';
@@ -1008,8 +1034,9 @@ function historyMessages(history) {
  * { answer, steps: [{ tool, sql?, table?, purpose?, ok, error?, rowCount?, truncated?, ms }],
  *   result (the last successful run_sql, for display), model, usage }.
  */
-export async function ask({ question, history }, { signal = null } = {}) {
+export async function ask({ question, history }, { signal = null, role = 'admin' } = {}) {
     const cfg = aiConfig();
+    cfg.sampleRows = sampleRowsForRole(role, cfg.sampleRows);
     if (!isConfigured(cfg)) throw httpError(400, 'AI is not configured. Set the API base URL and model on the AI Settings page.');
     const q = String(question ?? '').trim();
     if (!q) throw httpError(400, 'Ask a question');

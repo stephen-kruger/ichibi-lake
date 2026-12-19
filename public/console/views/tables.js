@@ -46,7 +46,10 @@
             const list = res.tables.filter(t => !q || t.name.toLowerCase().includes(q));
             body.replaceChildren(...(list.length ? list.map(t => h('tr', { class: 'clickable', onclick: () => ctx.navigate('tables', t.name) },
                 h('td', {}, h('a', { href: `#/tables/${enc(t.name)}`, onclick: (e) => e.stopPropagation() }, t.name)),
-                h('td', { class: 'num' }, t.rows === null ? '—' : t.rows.toLocaleString()),
+                h('td', { class: 'num' }, t.countError || t.rows === null
+                    ? h('span', { class: 'count-error' }, 'Count failed',
+                        h('button', { class: 'btn small', type: 'button', title: 'Retry counting rows', onclick: (e) => { e.stopPropagation(); ctx.reload(); } }, 'Retry'))
+                    : t.rows.toLocaleString()),
                 h('td', { class: 'num' }, t.columns),
                 h('td', { class: 'actions' },
                     h('a', { class: 'btn small', href: `#/tables/${enc(t.name)}`, onclick: (e) => e.stopPropagation() }, 'Browse'),
@@ -185,6 +188,9 @@
         const colInfo = new Map(schema.columns.map(c => [c.name, c]));
         const wrap = h('div', { class: 'card grid-card' });
         let current = null;   // last response from /rows/query
+        let loadGen = 0;
+        let loadAbort = null;
+        ctx.onLeave?.(() => { loadGen += 1; loadAbort?.abort(); });
 
         // --- Toolbar ---------------------------------------------------------
         const search = h('input', { type: 'text', class: 'toolbar-search', placeholder: 'Search all columns…', value: st.search });
@@ -246,12 +252,17 @@
         }
 
         async function load() {
+            const gen = ++loadGen;
+            loadAbort?.abort();
+            loadAbort = new AbortController();
             drawChips();
             gridWrap.classList.add('loading');
             try {
-                current = await api('POST', `/data/tables/${enc(table)}/rows/query`, {
+                const result = await api('POST', `/data/tables/${enc(table)}/rows/query`, {
                     page: st.page, pageSize: st.pageSize, sort: st.sort, filters: st.filters, search: st.search,
-                });
+                }, { signal: loadAbort.signal });
+                if (gen !== loadGen) return;
+                current = result;
                 st.page = current.page;
                 // Drop selections that are no longer visible.
                 const visible = new Set(current.rows.map(r => r.rowid));
@@ -259,10 +270,15 @@
                 drawGrid();
                 drawPager();
             } catch (err) {
-                gridWrap.replaceChildren(h('div', { class: 'callout error' }, err.message));
+                if (err?.name === 'AbortError' || gen !== loadGen) return;
+                gridWrap.replaceChildren(h('div', { class: 'callout error' }, err.message,
+                    h('div', { class: 'action-row retry-row' },
+                        h('button', { class: 'btn small', type: 'button', onclick: () => load() }, 'Retry'))));
             } finally {
-                gridWrap.classList.remove('loading');
-                updateSelectionUi();
+                if (gen === loadGen) {
+                    gridWrap.classList.remove('loading');
+                    updateSelectionUi();
+                }
             }
         }
 
@@ -686,7 +702,7 @@
             list.replaceChildren(...(shown.length ? shown.map(t => {
                 const box = h('input', { type: 'checkbox', checked: selected.has(t.name) });
                 const row = h('label', { class: `picker-row ${selected.has(t.name) ? 'on' : ''}` }, box, h('span', { class: 'mono' }, t.name),
-                    h('span', { class: 'muted small picker-cols' }, t.rows === null ? '—' : `${t.rows.toLocaleString()} row(s)`));
+                    h('span', { class: 'muted small picker-cols' }, t.countError || t.rows === null ? 'count failed' : `${t.rows.toLocaleString()} row(s)`));
                 box.addEventListener('change', () => {
                     if (box.checked) selected.add(t.name); else selected.delete(t.name);
                     row.classList.toggle('on', box.checked);
