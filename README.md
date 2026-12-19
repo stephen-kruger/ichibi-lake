@@ -1,4 +1,4 @@
-# ichibi-lake Gateway v1.7.1.5
+# ichibi-lake Gateway v1.7.1.7
 
 [![CI](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml/badge.svg)](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml)
 
@@ -558,7 +558,7 @@ The image is **self-contained**: besides the gateway it bundles Postgres 18 (the
 | Tag | Published for |
 | :--- | :--- |
 | `ghcr.io/stephen-kruger/ichibi-lake:latest` | the latest commit on `main` |
-| `ghcr.io/stephen-kruger/ichibi-lake:1.7.1.5` | the git tag `v1.7.1.5` (releases) |
+| `ghcr.io/stephen-kruger/ichibi-lake:1.7.1.7` | the git tag `v1.7.1.7` (releases) |
 | `ghcr.io/stephen-kruger/ichibi-lake:sha-<commit>` | every published commit |
 
 **Standalone.** Mount a volume at `/data`: lake files, blobs, console storage settings, Postgres and Kafka all live there.

@@ -1,6 +1,6 @@
 {
   "name": "ichibi-lake",
-  "version": "1.7.1.6",
+  "version": "1.7.1.7",
   "description": "Self-hosted DuckDB and DuckLake gateway: REST, GraphQL, Kafka, Grafana, and an admin console over Parquet.",
   "main": "index.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "test:ops": "node test/test-ops.js",
     "test:upsert": "node test/test-upsert.js",
     "test:ingest-modes": "node test/ingest-modes.test.js",
-    "test:unit": "node test/dates.test.js && node test/schema-evolution.test.js && node test/graphs.test.js && node test/kafka-topic-filter.test.js && node test/order-by-corruption.test.js && node test/pgq-grammar.test.js && node test/console.test.js && node test/ai.test.js && node test/chart.test.js && node test/grafana.test.js && node test/sql-guard.test.js && node test/sql-tables.test.js && node test/table-auth.test.js && node test/storage.test.js && node test/import.test.js && node test/ingest-modes.test.js && node test/blobs.test.js && node test/dev-defaults.test.js && node test/kafka-names.test.js && node test/rbac-cache.test.js && node test/acl-response.test.js",
+    "test:unit": "node test/dates.test.js && node test/schema-evolution.test.js && node test/graphs.test.js && node test/kafka-topic-filter.test.js && node test/order-by-corruption.test.js && node test/pgq-grammar.test.js && node test/console.test.js && node test/ai.test.js && node test/chart.test.js && node test/grafana.test.js && node test/sql-guard.test.js && node test/sql-tables.test.js && node test/table-auth.test.js && node test/storage.test.js && node test/import.test.js && node test/ingest-modes.test.js && node test/blobs.test.js && node test/dev-defaults.test.js && node test/kafka-names.test.js && node test/rbac-cache.test.js && node test/acl-response.test.js && node test/version-sync.test.js",
     "test:table-auth": "node test/table-auth.test.js",
     "test:import": "node test/test-import.js",
     "test:import-unit": "node test/import.test.js",
