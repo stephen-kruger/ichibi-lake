@@ -493,7 +493,7 @@ services:
   # built-in SigV4 signing, so no MinIO client image is needed.
   minio-init:
     profiles: [ "minio" ]
-    image: curlimages/curl:8.23.0
+    image: curlimages/curl:8.24.0
     container_name: ichibi-lake-minio-init
     depends_on:
       - minio
@@ -519,7 +519,7 @@ services:
   # reader role. The UI is bound to 127.0.0.1 (GRAFANA_BIND_ADDRESS to share it).
   grafana:
     profiles: [ "grafana" ]
-    image: ${GRAFANA_IMAGE:-grafana/grafana:12.2.0}
+    image: ${GRAFANA_IMAGE:-grafana/grafana:13.4.0}
     container_name: ichibi-lake-grafana
     depends_on:
       - app

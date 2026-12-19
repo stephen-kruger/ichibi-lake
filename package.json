@@ -1,6 +1,6 @@
 {
   "name": "ichibi-lake",
-  "version": "1.7.1.5",
+  "version": "1.7.1.6",
   "description": "Self-hosted DuckDB and DuckLake gateway: REST, GraphQL, Kafka, Grafana, and an admin console over Parquet.",
   "main": "index.js",
   "scripts": {
@@ -60,7 +60,7 @@
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "graphql": "^17.1.0",
-    "graphql-http": "^1.23.1",
+    "graphql-http": "^1.23.3",
     "kafkajs": "^2.2.4",
     "swagger-ui-express": "^5.0.1",
     "yamljs": "^0.3.0"

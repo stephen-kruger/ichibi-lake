@@ -6,6 +6,10 @@ Notable changes to ichibi-lake, taken from the git tags through `v1.7.1.5`. The 
 
 ### Changed
 
+- `graphql-http` bumped from 1.23.1 to 1.23.3.
+- Compose curl image bumped from `curlimages/curl:8.23.0` to `curlimages/curl:8.24.0`.
+- Bundled Grafana image bumped from `grafana/grafana:12.2.0` to `grafana/grafana:13.4.0`. The provisioned datasource YAML (`apiVersion: 1`, UID-based) remains valid on Grafana 13.
+- GitHub Actions: `actions/checkout` and `actions/setup-node` to v7; CI Node.js from 22 to 26 to match `node:lts-trixie-slim`. Docker publish actions updated (`setup-qemu`/`setup-buildx`/`login` to v4, `metadata` to v6, `build-push` to v7).
 - Non-superuser reads of a table the caller cannot access now return 404 (`Table "<name>" not found`), matching a missing table, so guessed names cannot be probed. Write denials stay 403 when the caller can already read the table.
 - Kafka SSE requires read access to the mapped table, dumps historic rows before live messages, and auto-creates topics only for superusers.
 - GraphQL `{ tables }` returns only tables the caller can read. `GET /graphs` redacts definitions for non-superusers.
