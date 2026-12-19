@@ -633,7 +633,7 @@ paths:
                     items: { type: string }
                     description: Declared key columns (empty when none)
         '404':
-          description: Table not found
+          description: Table not found (missing, a system table, or the caller cannot read it)
           content:
             application/json:
               schema:
@@ -667,14 +667,8 @@ paths:
                   success: { type: boolean }
                   tableName: { type: string }
                   keys: { type: array, items: { type: string } }
-        '403':
-          description: No read access
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '404':
-          description: Table not found
+          description: Table not found (missing, a system table, or the caller cannot read it)
           content:
             application/json:
               schema:
@@ -728,7 +722,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '404':
-          description: Table not found
+          description: Table not found (missing, a system table, or the caller cannot read it)
           content:
             application/json:
               schema:
@@ -767,7 +761,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '404':
-          description: Table not found
+          description: Table not found (missing, a system table, or the caller cannot read it)
           content:
             application/json:
               schema:
@@ -822,7 +816,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '404':
-          description: Table not found
+          description: Table not found (missing, a system table, or the caller cannot read it)
           content:
             application/json:
               schema:
@@ -887,6 +881,12 @@ paths:
                     type: array
                     items:
                       type: object
+        '404':
+          description: Table not found (missing, a system table, or the caller cannot read it)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           description: Server Error
           content:
@@ -900,7 +900,7 @@ paths:
       description: |
         Streams the table (optionally filtered and sorted, with the same parameters as
         `GET /tables/{tableName}`) as a file download. Requires read access to the table;
-        system tables (`_`-prefixed) return 404.
+        missing tables, unreadable tables, and system tables (`_`-prefixed) return 404.
 
         CSV and NDJSON are streamed from DuckDB chunk by chunk without temp files (BLOBs
         base64-encoded). Parquet is written by DuckDB to a temp file in EXPORT_TMP_DIR, streamed
@@ -986,14 +986,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '401':
           description: Missing or invalid API key
-        '403':
-          description: No read access to the table
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '404':
-          description: Table not found (or a system table)
+          description: Table not found (missing, a system table, or the caller cannot read it)
           content:
             application/json:
               schema:
@@ -1498,10 +1492,11 @@ paths:
         `superuser` role, or any key from API_KEYS when RBAC is not configured) may run any read-only
         SQL. Other keys may run a single SELECT over the lake tables they can read: the query is parsed
         with DuckDB's parser, every referenced table (joins, subqueries, CTEs, UNIONs) is checked with
-        the RBAC/ACL read rule, and the first denied table yields 403 naming it, before any row is
-        sent. For these keys table functions (read_parquet, read_csv, glob, query, ...), other
-        catalogs/schemas and SHOW TABLES are rejected with 403, multiple statements with 400, and
-        system (`_`-prefixed) or unknown tables with 404. Statements that modify
+        the RBAC/ACL read rule, and the first denied table yields 404 (`Table "<name>" not found`),
+        matching a missing table, before any row is sent. For these keys table functions
+        (read_parquet, read_csv, glob, query, ...), other catalogs/schemas and SHOW TABLES are
+        rejected with 403, multiple statements with 400, and system (`_`-prefixed), unknown, or
+        unreadable tables with 404. Statements that modify
         schema or data, and DuckDB introspection functions that reveal connection details
         (duckdb_databases, duckdb_settings, current_setting, pragma_*), are rejected with 403.
         Server files outside the lake are not readable, and system tables are not exposed.
@@ -1592,14 +1587,14 @@ paths:
                 $ref: '#/components/schemas/Error'
         '403':
           description: >-
-            The SQL is not read-only, or (non-superusers) it reads a table the key may not read,
-            uses a table function or reaches outside ducklake.main
+            The SQL is not read-only, or (non-superusers) it uses a table function or reaches
+            outside ducklake.main
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '404':
-          description: (non-superusers) The SQL references a system or unknown table
+          description: (non-superusers) The SQL references a system, unknown, or unreadable table
           content:
             application/json:
               schema:
@@ -1817,7 +1812,9 @@ paths:
         '400':
           description: Bad query (unknown macro, no time column, invalid identifier)
         '403':
-          description: Not read-only, or no read permission for a table
+          description: Not read-only, or (non-superusers) a table function or catalog outside ducklake.main
+        '404':
+          description: Table not found (missing, a system table, or the caller cannot read it)
 
   /grafana/variable:
     post:

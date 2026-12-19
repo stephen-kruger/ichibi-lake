@@ -251,11 +251,11 @@ Filesystem BLOBs always use a **local (or mounted) directory**, also when the la
 
 User-supplied SQL (`POST /query`, the GraphQL `sql` resolver, the [Grafana connector](#16-grafana) `/grafana`, and the graph endpoints `POST /graphs`, `DELETE /graphs/:name`, `POST /graphs/:name/query`) is locked down in layers:
 
-1. **Table-scoped for non-superusers.** Superuser keys (the RBAC `superuser` role, or any `API_KEYS` key when RBAC is not configured) may run any read-only SQL. Every other key (writers, readers, ACL-only keys) may run SQL on exactly the tables it can read: the gateway parses the query with DuckDB's own parser (`json_serialize_sql`), collects every table it references (FROM, JOINs, subqueries in any clause, CTEs, set operations, `DESCRIBE`/`SUMMARIZE`) and checks each one with the same RBAC-then-ACL rule as `GET /tables/:name`. Any denied table fails the whole query with HTTP 403 naming it, before anything runs (so NDJSON streams never start). CTE names are resolved the way DuckDB binds them: `WITH secret AS (SELECT * FROM allowed) SELECT * FROM secret` reads only `allowed`, while `WITH secret AS (SELECT * FROM secret) ...` reads the real table `secret`. For non-superusers the parser also rejects, failing closed:
+1. **Table-scoped for non-superusers.** Superuser keys (the RBAC `superuser` role, or any `API_KEYS` key when RBAC is not configured) may run any read-only SQL. Every other key (writers, readers, ACL-only keys) may run SQL on exactly the tables it can read: the gateway parses the query with DuckDB's own parser (`json_serialize_sql`), collects every table it references (FROM, JOINs, subqueries in any clause, CTEs, set operations, `DESCRIBE`/`SUMMARIZE`) and checks each one with the same RBAC-then-ACL rule as `GET /tables/:name`. Any denied table fails the whole query with HTTP 404 (`Table "<name>" not found`), the same answer as a missing table, before anything runs (so NDJSON streams never start). The gateway logs the real denial reason for operators. CTE names are resolved the way DuckDB binds them: `WITH secret AS (SELECT * FROM allowed) SELECT * FROM secret` reads only `allowed`, while `WITH secret AS (SELECT * FROM secret) ...` reads the real table `secret`. For non-superusers the parser also rejects, failing closed:
    - anything but a single `SELECT` statement (multiple statements: 400; writes, `EXPLAIN`, `SET`, `PIVOT` statements: 403);
    - every table function (`read_parquet`, `read_csv`, `read_text`, `glob`, `query`, `range`, `unnest` in FROM, `duckdb_*()`, `ducklake_*()`): 403;
    - tables outside `ducklake.main` (`t`, `main.t`, `ducklake.t` and `ducklake.main.t` are fine; `information_schema`, `pg_catalog`, `memory`, `system`, `temp`, the console catalog and the DuckLake metadata catalog are not): 403;
-   - system tables (`_`-prefixed), unknown tables, file paths such as `'x.parquet'` and DuckDB's catalog views such as `duckdb_tables`: 404, the same answer as the REST API for a missing table; views: 403; `SHOW TABLES`: 403 (use `GET /tables`);
+   - system tables (`_`-prefixed), unknown tables, tables the caller cannot read, file paths such as `'x.parquet'`, DuckDB's catalog views such as `duckdb_tables`, and lake views: 404, the same answer as the REST API for a missing table; `SHOW TABLES`: 403 (use `GET /tables`);
    - any construct the walker does not recognise: 400.
 
    **Graph queries stay superuser-only.** DuckPGQ parses `GRAPH_TABLE`, but `json_serialize_sql` cannot serialize it ("Cannot serialize a table function with process-local bind input", DuckDB 2.0.0), so the tables read by a graph query's `match`/`where`/`columns` fragments (which can contain subqueries) cannot be determined. Creating and deleting graphs is superuser-only as well.
@@ -632,7 +632,7 @@ Each table has an ACL with two roles:
 | :--- | :--- | :--- |
 | **Owner** | Read + Write | Read rows, upload, blob, patch, delete, manage ACL |
 | **Reader** | Read only | `GET /tables/:name`, `GET /tables/:name/schema`, blob downloads |
-| *(none)* | No access | HTTP 403 |
+| *(none)* | No access | HTTP 404 on reads (`Table "<name>" not found`, matching a missing table); writes stay 403 when the caller can already read the table |
 
 - The API key that **creates** a table is automatically added as an owner.
 - The internal Kafka consumer registers tables under the `kafka-internal` key.
@@ -851,7 +851,7 @@ Query and browse the data lake with standard REST patterns.
 
 *Response:* `{ "success": true, "tableName": "...", "rowCount": 10, "rows": [...], "nextCursor": "..." }`. With `?sort=`, `nextCursor` is the last row's sort value; pass it as `?after=` to fetch the next page.
 
-Access is checked per table (RBAC role, per-table permission, then ACL); system tables (`_`-prefixed) return 404 for every key.
+Access is checked per table (RBAC role, per-table permission, then ACL). Tables the caller cannot read, missing tables, and system tables (`_`-prefixed) all return 404 (`Table "<name>" not found`) so a guessed name cannot be probed.
 
 ```sh
 curl -H "x-api-key: YOUR_KEY" \
@@ -862,7 +862,7 @@ curl -H "x-api-key: YOUR_KEY" \
 
 ### 8.1 Exporting Tables
 
-`GET /tables/:tableName/export?format=parquet|csv|ndjson` streams the table to the client as a file download (`Content-Disposition: attachment; filename="<table>.<ext>"`). It needs read access to the table, exactly like `GET /tables/:tableName` (readers can export; keys without access get 403; system tables return 404), and accepts the same `?<column>=<value>` filters, `?sort=` and `?after=`.
+`GET /tables/:tableName/export?format=parquet|csv|ndjson` streams the table to the client as a file download (`Content-Disposition: attachment; filename="<table>.<ext>"`). It needs read access to the table, exactly like `GET /tables/:tableName` (readers can export; keys without access, missing tables, and system tables return 404), and accepts the same `?<column>=<value>` filters, `?sort=` and `?after=`.
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
@@ -987,7 +987,7 @@ curl -X POST "http://ichibi-lake:3333/query" \
   -d '{"sql": "SELECT category, count(*) FROM ichibi_table GROUP BY 1"}'
 ```
 
-Any key may query: superusers run any read-only SQL; other keys may run a single `SELECT` over the tables they can read, and get HTTP 403 naming the first table they cannot (see [§3.5](#35-sql-enforcement) for what else is rejected). User-supplied SQL is always read-only: DDL/DML statements and connection-revealing functions are rejected with HTTP 403 (see [§3.5](#35-sql-enforcement)). Queries run on the isolated user-query instance, at most `USER_QUERY_CONCURRENCY` at once (the rest queue).
+Any key may query: superusers run any read-only SQL; other keys may run a single `SELECT` over the tables they can read, and get HTTP 404 (`Table "<name>" not found`) for the first table they cannot read, matching a missing table (see [§3.5](#35-sql-enforcement) for what else is rejected). User-supplied SQL is always read-only: DDL/DML statements and connection-revealing functions are rejected with HTTP 403 (see [§3.5](#35-sql-enforcement)). Queries run on the isolated user-query instance, at most `USER_QUERY_CONCURRENCY` at once (the rest queue).
 
 Results are read from DuckDB chunk by chunk and capped, so a large result can no longer exhaust the gateway's memory. Two response formats:
 
@@ -1735,7 +1735,7 @@ GROUP BY ALL
 ORDER BY 1
 ```
 
-Set **Format** to *Table* for table panels, stat panels over text columns, and so on; timestamps come back as time columns. Errors (no read permission, unknown macro, no time column) appear on the panel.
+Set **Format** to *Table* for table panels, stat panels over text columns, and so on; timestamps come back as time columns. Errors (table not found, unknown macro, no time column) appear on the panel.
 
 Grafana replaces dashboard variables (`$site`, `${site:sqlstring}`) in the SQL before sending it.
 
@@ -1789,7 +1789,7 @@ All variables are listed in [§3.8](#38-docker-compose--deployment).
 | :--- | :--- |
 | *Save & test* fails with 401 | Missing or wrong key. Check the `x-api-key` header value (or basic-auth password). |
 | Data source type *JSON* missing | Install `simpod-json-datasource` and restart Grafana. |
-| Panel: `Access denied: no read permission for table "x"` | The key cannot read that table. Grant read access ([§5](#5-authentication--authorization)) or use another key. |
+| Panel: `Table "x" not found` | The table is missing, is a system table, or the key cannot read it. Grant read access ([§5](#5-authentication--authorization)) or use another key. The gateway log records the real denial. |
 | Panel: `A time series query needs a time column` | Name a column `time`, return a TIMESTAMP/DATE column, or set **Format** to *Table*. |
 | Panel: `Unknown macro $__x` | Only the macros in [§16.3](#163-macros) are expanded. |
 | Panel: `Query exceeded 30000ms timeout` | Narrow the time range, aggregate with `$__timeGroupAlias`, or raise `USER_QUERY_TIMEOUT_MS`. |

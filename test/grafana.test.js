@@ -148,12 +148,12 @@ const queriesRun = [];
 const deps = {
     authenticate: async (key) => key === GOOD,
     authorizeSql: async (sql) => {
-        if (/\bsecret\b/i.test(sql)) throw Object.assign(new Error('Access denied: no read permission for table "secret"'), { statusCode: 403 });
+        if (/\bsecret\b/i.test(sql)) throw Object.assign(new Error('Table "secret" not found'), { statusCode: 404 });
         if (/\bDROP\b/i.test(sql)) throw Object.assign(new Error('Read-only enforcement'), { statusCode: 403 });
     },
     listTables: async () => [...READS],
     tableColumns: async (table) => {
-        if (!READS.has(table)) throw Object.assign(new Error('Access denied'), { statusCode: 403 });
+        if (!READS.has(table)) throw Object.assign(new Error(`Table "${table}" not found`), { statusCode: 404 });
         const r = await conn.runAndReadAll(`SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${table}' ORDER BY ordinal_position`);
         return r.getRowObjects();
     },
@@ -212,7 +212,7 @@ async function http() {
         assert.deepEqual(values.json.map(o => o.value), ['temp', 'hum']);
         const series = await call('/metric-payload-options', { metric: 'sensors', name: 'metricColumn' });
         assert.deepEqual(series.json.map(o => o.value), ['site']);
-        assert.equal((await call('/metric-payload-options', { metric: 'secret', name: 'timeColumn' })).status, 403);
+        assert.equal((await call('/metric-payload-options', { metric: 'secret', name: 'timeColumn' })).status, 404);
     });
 
     await test('POST /query: raw SQL time series with macros', async () => {
@@ -260,8 +260,8 @@ async function http() {
 
     await test('POST /query: ACL and read-only errors surface as JSON with a message', async () => {
         const denied = await call('/query', { range: RANGE, targets: [{ refId: 'A', target: '__sql__', payload: { sql: 'SELECT * FROM secret', format: 'table' } }] });
-        assert.equal(denied.status, 403);
-        assert.match(denied.json.message, /no read permission/);
+        assert.equal(denied.status, 404);
+        assert.match(denied.json.message, /not found/);
         const bad = await call('/query', { range: RANGE, targets: [{ refId: 'A', target: '__sql__', payload: { sql: 'SELECT 1 AS v' } }] });
         assert.equal(bad.status, 400);
         assert.match(bad.json.message, /time column/);

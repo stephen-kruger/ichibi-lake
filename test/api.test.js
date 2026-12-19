@@ -530,12 +530,24 @@ async function run() {
         if (!isoUp.ok) throw new Error(`iso blob upload failed: ${isoUp.status} ${JSON.stringify(isoUp.json)}`);
         await wait(600);
 
-        await test('ALT_KEY gets 403 reading a table it is not in the ACL of', async () => {
+        await test('ALT_KEY gets 404 reading a table it is not in the ACL of', async () => {
             if (!MULTI_KEY) return;
-            const res = await fetch(`${BASE_URL}/tables/${isoTable}`, {
+            const denied = await fetch(`${BASE_URL}/tables/${isoTable}`, {
                 headers: { 'x-api-key': ALT_KEY }
             });
-            if (res.status !== 403) throw new Error(`Expected 403, got ${res.status}`);
+            const missing = await fetch(`${BASE_URL}/tables/no_such_iso_${Date.now()}`, {
+                headers: { 'x-api-key': ALT_KEY }
+            });
+            if (denied.status !== 404) throw new Error(`Expected 404, got ${denied.status}`);
+            if (missing.status !== 404) throw new Error(`Expected missing table 404, got ${missing.status}`);
+            const deniedBody = await denied.json().catch(() => ({}));
+            const missingBody = await missing.json().catch(() => ({}));
+            if (!/not found/i.test(deniedBody.error || '')) {
+                throw new Error(`Expected not-found error, got ${JSON.stringify(deniedBody)}`);
+            }
+            if (!/not found/i.test(missingBody.error || '')) {
+                throw new Error(`Expected missing-table not-found error, got ${JSON.stringify(missingBody)}`);
+            }
         });
 
         await test('GET /tables/:tableName without key returns 401', async () => {
