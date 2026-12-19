@@ -36,8 +36,10 @@ export const SECTIONS = [
     { id: 'overview',   group: 'General', title: 'Overview',          icon: 'dashboard', kind: 'custom' },
     { id: 'api-keys',   group: 'Access',  title: 'API Keys',          icon: 'key',       kind: 'custom' },
     { id: 'rbac-users', group: 'Access',  title: 'RBAC Users',        icon: 'users',     kind: 'custom' },
+    { id: 'table-access', group: 'Access', title: 'Table Access',     icon: 'shield',    kind: 'custom' },
     { id: 'logins',     group: 'Access',  title: 'Console Logins',    icon: 'lock',      kind: 'custom' },
     { id: 'tables',     group: 'Data',    title: 'Tables & Data',     icon: 'table',     kind: 'custom' },
+    { id: 'graphs',     group: 'Data',    title: 'Graphs',            icon: 'chart',     kind: 'custom' },
     { id: 'retention',  group: 'Data',    title: 'Retention & Pruning', icon: 'calendar', kind: 'custom' },
     { id: 'ai-query',   group: 'AI',      title: 'Ask AI',            icon: 'sparkle',   kind: 'custom' },
     { id: 'ai-functions', group: 'AI',    title: 'Saved Functions',   icon: 'bolt',      kind: 'custom' },
@@ -57,13 +59,19 @@ export const SETTINGS = [
     // --- Security ---------------------------------------------------------
     {
         key: 'CONSOLE_SESSION_TTL_HOURS', section: 'security', type: 'number', default: '12',
-        min: 1, max: 720, editable: true, live: true, label: 'Console session lifetime (hours)',
+        min: 1, max: 720, editable: true, live: true, effect: 'new-logins',
+        label: 'Console session lifetime (hours)',
         help: 'How long a console login stays valid. Applies to new logins.',
     },
     {
         key: 'METRICS_TOKEN', section: 'security', type: 'secret', default: '',
         editable: false, label: 'Metrics bearer token',
         help: 'Bearer token for GET /metrics. When unset, /metrics requires a superuser API key.',
+    },
+    {
+        key: 'TRUST_PROXY', section: 'security', type: 'boolean', default: '',
+        editable: false, label: 'Trust reverse-proxy headers',
+        help: 'When true, the console honours X-Forwarded-Proto (Secure session cookies) and X-Forwarded-For (login rate limiting) from a TLS-terminating reverse proxy. Set TRUST_PROXY=true in docker/.env and restart.',
     },
     {
         // Edited on the API Keys page (which also reconciles RBAC rows), never

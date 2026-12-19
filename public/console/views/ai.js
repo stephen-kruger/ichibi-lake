@@ -15,6 +15,20 @@
 
     // The conversation survives navigating between console pages (not a reload).
     const conversation = [];
+    let askAbort = null;
+    let askGen = 0;
+
+    function abortAsk() {
+        askAbort?.abort();
+        askAbort = null;
+        for (const turn of conversation) {
+            if (turn.pending) {
+                turn.pending = false;
+                turn.error = 'Cancelled.';
+                turn.rerender?.();
+            }
+        }
+    }
 
     function paramsOf(sql) {
         const names = [];
@@ -308,9 +322,12 @@
     registerView('ai-query', async (ctx) => {
         const cfg = await api('GET', '/ai/settings');
         ctx.aiConfigured = cfg.configured;
+        const policy = cfg.sharePolicy || {};
+        ctx.onLeave?.(() => abortAsk());
         const thread = h('div', { class: 'ai-thread' }, conversation.map(t => turnView(t, ctx)));
         const input = h('textarea', { class: 'ai-input', rows: 3, placeholder: 'e.g. Which 10 customers ordered the most last month, and how much did they spend?' });
         const askBtn = h('button', { class: 'btn primary', type: 'submit', disabled: !cfg.configured }, icon('sparkle'), 'Ask');
+        const cancelBtn = h('button', { class: 'btn', type: 'button', hidden: true }, 'Cancel');
 
         const send = async () => {
             const question = input.value.trim();
@@ -323,27 +340,41 @@
             input.value = '';
             thread.lastChild.scrollIntoView({ behavior: 'smooth', block: 'start' });
             askBtn.disabled = true;
+            cancelBtn.hidden = false;
+            const gen = ++askGen;
+            askAbort?.abort();
+            askAbort = new AbortController();
             try {
-                Object.assign(turn, await api('POST', '/ai/ask', { question, history }));
+                Object.assign(turn, await api('POST', '/ai/ask', { question, history }, { signal: askAbort.signal }));
             } catch (err) {
-                turn.error = err.message || String(err);
+                if (gen !== askGen) return;
+                turn.error = err?.name === 'AbortError' ? 'Cancelled.' : (err.message || String(err));
             } finally {
-                turn.pending = false;
-                askBtn.disabled = false;
-                turn.rerender();
+                if (gen === askGen) {
+                    turn.pending = false;
+                    askBtn.disabled = !cfg.configured;
+                    cancelBtn.hidden = true;
+                    if (askAbort?.signal.aborted) askAbort = null;
+                    turn.rerender?.();
+                }
             }
         };
+        cancelBtn.addEventListener('click', () => abortAsk());
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
         });
         const form = h('form', { class: 'ai-composer', onsubmit: (e) => { e.preventDefault(); send(); } },
-            input, h('div', { class: 'action-row' }, h('span', { class: 'muted small spacer' }, 'Enter to ask · Shift+Enter for a new line. Follow-up questions keep the conversation\'s context.'), askBtn));
+            input, h('div', { class: 'action-row' }, h('span', { class: 'muted small spacer' }, 'Enter to ask · Shift+Enter for a new line. Follow-up questions keep the conversation\'s context.'), cancelBtn, askBtn));
 
-        const clear = h('button', { class: 'btn', type: 'button', disabled: !conversation.length }, icon('refresh'), 'New conversation');
-        clear.addEventListener('click', () => { conversation.length = 0; ctx.reload(); });
+        const clear = h('button', { class: 'btn', type: 'button' }, icon('refresh'), 'Clear conversation');
+        clear.addEventListener('click', () => { abortAsk(); conversation.length = 0; ctx.reload(); });
         setTimeout(() => input.focus(), 0);
+        const viewerNote = !ctx.isAdmin
+            ? h('div', { class: 'callout' }, 'Viewer policy: Ask AI sends table names, schemas and row counts to the configured model. Sample data values are not sent for viewer logins.')
+            : h('div', { class: 'callout info' }, policy.summary || 'Ask AI sends table schemas and, depending on AI Settings, sample rows to the configured model.');
         return [
-            pageHeader('Ask AI', 'Ask questions about your data in plain language. The model sees your table schemas, writes DuckDB SQL and runs it read-only on the lake; save any result query as a function to run again later.', clear),
+            pageHeader('Ask AI', 'Ask questions about your data in plain language. The model writes DuckDB SQL and runs it read-only on the lake; save any result query as a function to run again later.', clear),
+            viewerNote,
             cfg.configured ? null : notConfigured(ctx),
             thread,
             h('div', { class: 'card sticky-actions' }, h('div', { class: 'card-body' }, form)),
@@ -507,7 +538,7 @@
                 h('div', { class: 'card-header' }, h('h2', {}, 'Model API'), h('span', { class: `badge ${data.configured ? 'ok' : 'off'}` }, data.configured ? 'configured' : 'not configured')),
                 h('div', { class: 'card-body flush' }, rows),
                 h('div', { class: 'card-body' },
-                    h('p', { class: 'muted small card-intro' }, 'The model receives your table names, column names and types, row counts and up to "Rows shared with the model" rows of each query result. It never receives system tables, API keys or console data. Test connection uses the values in the form, including unsaved changes; an empty API key field keeps the saved key.'),
+                    h('p', { class: 'muted small card-intro' }, 'Admins: the model receives table names, column names and types, row counts and up to "Rows shared with the model" rows of each query result. Viewers: schemas and row counts only; sample data values are never sent. The model never receives system tables, API keys or console data. Test connection uses the values in the form, including unsaved changes; an empty API key field keeps the saved key.'),
                     h('div', { class: 'action-row' }, test, save, revert), results)),
         ];
     });
