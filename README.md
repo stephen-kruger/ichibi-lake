@@ -325,7 +325,7 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `GRAFANA_API_KEY` | *(development key)* | Gateway API key the bundled Grafana queries with (`grafana` profile, [§16.5](#165-bundled-grafana-compose-profile)); use a `reader` key |
 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / `change-me-grafana` | Bundled Grafana's admin login, applied when its data volume is first created |
 | `GRAFANA_PORT` / `GRAFANA_BIND_ADDRESS` | `3001` / `127.0.0.1` | Host port and interface of the bundled Grafana UI |
-| `GRAFANA_IMAGE` | `grafana/grafana:12.2.0` | Grafana image for the `grafana` profile |
+| `GRAFANA_IMAGE` | `grafana/grafana:13.4.0` | Grafana image for the `grafana` profile |
 
 ### 3.9 Admin Console
 
