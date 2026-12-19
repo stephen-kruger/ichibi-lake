@@ -1345,10 +1345,14 @@ paths:
       summary: Subscribe to Kafka events via SSE
       description: |
         Opens a Server-Sent Events (SSE) stream for a given Kafka topic.
-        Events are streamed as JSON in real-time. The connection stays open
-        until the client disconnects.
+        Historic DuckDB rows for the mapped table are written to the stream
+        first (`partition: -1`), then live Kafka messages. The connection stays
+        open until the client disconnects.
 
-        Requires `KAFKA_BROKERS` to be configured on the server.
+        Requires `KAFKA_BROKERS` to be configured on the server. When the
+        mapped lake table already exists, the caller must have read access;
+        otherwise the gateway returns 404. Only superusers auto-create a
+        missing topic.
         
         ### Connection Management
         Each SSE connection creates a dedicated Kafka consumer in its own
@@ -1360,29 +1364,16 @@ paths:
         
         ### Backpressure Handling
         The server implements backpressure handling through:
-        - **Buffered queue**: Up to 10,000 messages buffered in memory before applying flow control
         - **Client disconnect detection**: The server detects client disconnects via underlying TCP close event and tears down the Kafka consumer immediately
+        - **Write backpressure**: a slow client pauses the Kafka fetch loop instead of buffering unbounded messages
         - **15s keepalive**: A 15s SSE keepalive comment is emitted so reverse proxies with idle timeouts do not silently drop the stream
-        
-        ### Retry Strategy
-        Failed Kafka publishes are retried up to 3 times with exponential backoff:
-        - Initial backoff: 100ms
-        - Maximum backoff: 5000ms
-        - Failed messages are logged with their error details for troubleshooting
-        
-        ### SSL/TLS Configuration
-        Kafka connections support SSL/TLS authentication. When connecting to brokers requiring TLS:
-        - Use `ssl.ca.location`, `ssl.certificate.location`, and `ssl.key.location` configuration options
-        - The server will validate broker certificates if `ssl.truststore.location` is configured
-        - SSL connections are secured with TLS 1.2 or higher minimum version
 
         ### Historic data dump
-        The gateway publishes **all** existing DuckDB rows into Kafka upon
-        subscribe. To limit the dump to recent rows, pass the `?since=`
-        parameter. This triggers a one-time dump of DuckDB rows whose
-        specified column (default `updated`) is newer than the given value,
-        ordered ascending. When `?since=` is omitted, all rows are dumped in
-        ascending order of the specified column.
+        Existing DuckDB rows are written directly to the SSE stream (they are
+        not republished into Kafka). To limit the dump to recent rows, pass
+        `?since=`. The dump uses `updated` by default, or `?sinceColumn=`.
+        After the dump the gateway emits `event: dump-complete` with
+        `rowsPublished`.
       parameters:
         - in: path
           name: topicName
@@ -1413,6 +1404,12 @@ paths:
             - **Relative duration** (e.g. `5m`, `1h`, `2d`)
             - **Plain number** (treated as minutes, e.g. `5`)
             When omitted, all rows are dumped in ascending order of the specified column.
+        - in: query
+          name: sinceColumn
+          required: false
+          schema:
+            type: string
+          description: Column used by `since`. Defaults to `updated` when that column exists.
       responses:
         '200':
           description: SSE event stream
@@ -1424,9 +1421,8 @@ paths:
                   Each event is a JSON object in SSE `data:` format:
                   `{"topic":"...","partition":0,"offset":"42","key":"...","value":"...","timestamp":"..."}`
 
-                  When `?since=` is used, an additional `event: dump-complete`
-                  is sent with a summary of how many rows were published:
-                  `{"table":"...","rowsPublished":N,"rowsSkipped":M}`
+                  After the historic dump, `event: dump-complete` is sent:
+                  `{"table":"...","rowsPublished":N}`
         '400':
           description: KAFKA_BROKERS not configured
           content:

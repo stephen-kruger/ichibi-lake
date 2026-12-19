@@ -34,7 +34,7 @@ docker compose -f docker/compose.yaml up -d
 | Admin console | [http://localhost:3333/console](http://localhost:3333/console) |
 | Development API key | `ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13` |
 
-Replace that key before any shared deployment. First-run console setup, a from-source build, and native Node.js are in [§1](#1-quick-start) and [§4](#4-deployment). Everything after the table of contents is the reference.
+Replace that key before any shared deployment. Local Compose sets `ICHIBI_ALLOW_DEV_DEFAULTS=1` so the published test key and default Postgres password still start; the gateway refuses those defaults when the flag is unset. First-run console setup, a from-source build, and native Node.js are in [§1](#1-quick-start) and [§4](#4-deployment). Everything after the table of contents is the reference.
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
 
@@ -226,6 +226,7 @@ Used when `DUCKLAKE_DATA_PATH` is an `s3://` URL. S3-compatible stores (MinIO, C
 | :--- | :--- | :--- |
 | `API_KEYS` | — | Comma-separated list of valid API keys (preferred). Each request must pass one via the `x-api-key` header. When no RBAC variables are set, these keys are promoted to RBAC superusers at startup. Also manageable on the console's **API Keys** page. |
 | `API_KEY` | — | Single API key (fallback if `API_KEYS` is unset) |
+| `ICHIBI_ALLOW_DEV_DEFAULTS` | unset (refuse) | Set to `1` to allow the published development API key and the default Postgres password `postgres`. Local Compose and `docker/.env.example` set this. Unset it and replace those credentials before any shared deployment. |
 
 **RBAC (Role-Based Access Control) — optional, adds role-based authorization on top of API keys:**
 
@@ -299,6 +300,8 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `KAFKA_BATCH_TIMEOUT_MS` | `5000` | Max wait to complete a batch (ms) |
 | `KAFKA_METADATA_MAX_AGE_MS` | `10000` | Metadata refresh interval (ms) |
 | `KAFKA_INGEST_MODES` | — | Per-topic ingestion mode: comma-separated `topic=append\|upsert\|dedupe[:key1+key2]`, `*` for all other topics (e.g. `customers=upsert:customer_id,*=append`). Editable live in the console. See [§10.2](#102-internal-background-consumer). |
+| `KAFKA_FROM_BEGINNING` | unset (`false`) | When `1`/`true`, a new consumer group reads existing topic history. Default `false` matches Kafka's usual "only new messages" behaviour for a fresh group. |
+| `KAFKA_DLQ_TOPIC` | — | Optional dead-letter topic. When set, unparsable messages and batches that fail ingest are published there and the source offset is committed. When unset, those offsets stay uncommitted and the consumer retries. |
 
 **Producer / SSE:**
 
@@ -407,6 +410,7 @@ npm ci --omit=dev
 # 2. Set environment variables
 export PORT=3000
 export API_KEYS="ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13"
+export ICHIBI_ALLOW_DEV_DEFAULTS=1
 export DUCKLAKE_PG_HOST=localhost
 export DUCKLAKE_PG_PORT=5432
 export DUCKLAKE_PG_USER=postgres
@@ -431,7 +435,7 @@ pm2 startup
 
 ### 4.3 Production Checklist
 
-- **Change API keys** — Set `API_KEYS` to your own values (never use the test key)
+- **Change API keys** — Set `API_KEYS` to your own values (never use the test key) and unset `ICHIBI_ALLOW_DEV_DEFAULTS`
 - **Tune `JSON_BODY_LIMIT`** — Match your expected payload size; too large invites OOM
 - **Tune `MAX_BATCH_SIZE`** — Prevent a single upload from exhausting memory
 - **Postgres logs** — The compose.yaml configures Postgres with conservative logging (no per-query logging, 2-second slow-query threshold, 7-day log rotation)
@@ -443,7 +447,7 @@ pm2 startup
 - **Wire up health checks and metrics** — point your load balancer / orchestrator readiness probe at `GET /health/ready` and liveness at `GET /health`; set `METRICS_TOKEN` and scrape `GET /metrics` (see [§14](#14-operations-health-metrics--limits))
 - **Decide on snapshot retention if you prune data** — set `SNAPSHOT_RETENTION_DAYS` so deleted rows actually free storage (see [§13.2](#132-features))
 - **Put the lake on object storage** for durability and multi-host deployments — see [§4.6](#46-object-storage-s3--minio). Keep [lake maintenance](#47-lake-maintenance-small-files) enabled; with inlining it is what turns small writes into Parquet files
-- **Back up Postgres, not just the bucket** — the catalog is the source of truth for which files make up each table, and it also holds inlined rows that maintenance has not flushed yet
+- **Back up the whole lake** — dump the Postgres catalog (`pg_dump` of `DUCKLAKE_PG_DB`), copy the data path (local `DUCKLAKE_DATA_PATH` or the S3/MinIO prefix), copy filesystem blobs when `USE_FILESYSTEM_BLOBS=1` (`BLOBS_PATH`), and keep `storage.json` (`STORAGE_CONFIG_FILE`) if the console has saved storage settings. The catalog is the source of truth for which files make up each table, and it also holds inlined rows that maintenance has not flushed yet.
 
 ### 4.4 SuperLake Wizard
 
@@ -622,7 +626,7 @@ Configure valid keys via one or both of the following mechanisms (they are **com
 1. **Legacy `API_KEYS` / `API_KEY` env vars** — keys from these environment variables are accepted at authentication time. When **no** RBAC variables are set, they are also promoted to **superusers** in the RBAC tables on startup.
 2. **RBAC environment variables** (`RBAC_SUPERUSERS`, `RBAC_USERS`, etc.) — see [§5.3](#53-role-based-access-control-rbac).
 
-The authentication flow is: **RBAC tables first**, then fall back to the legacy `API_KEYS` env-var set. This means admin-created RBAC users can authenticate even without being listed in `API_KEYS`.
+The authentication flow is: **RBAC tables first**, then fall back to the legacy `API_KEYS` env-var set. This means admin-created RBAC users can authenticate even without being listed in `API_KEYS`. If an RBAC row exists and `is_active` is false, the key is rejected even when the same string is still listed in `API_KEYS`.
 
 ### 5.2 Per-Table Access Control (ACL)
 
@@ -676,7 +680,7 @@ The RBAC admin API is mounted at `/admin/` and requires superuser authentication
 | `POST` | `/admin/users` | Create a user (`{ apiKey, name, email, roles }`) |
 | `GET` | `/admin/users/:apiKey` | Get user details |
 | `PATCH` | `/admin/users/:apiKey` | Update user fields (`{ name, email, is_active }`) |
-| `DELETE` | `/admin/users/:apiKey` | Delete a user |
+| `DELETE` | `/admin/users/:apiKey` | Deactivate a user (soft-delete; the row stays, `is_active` becomes false) |
 | `PUT` | `/admin/users/:apiKey/roles` | Set roles (`{ roles: ["writer"] }`) |
 | `GET` | `/admin/tables/:tableName/permissions` | List all permissions for a table |
 | `PUT` | `/admin/tables/:tableName/permissions` | Set a user's permission (`{ apiKey, permission: "deny" }`) |
@@ -1107,13 +1111,13 @@ By default each batch is appended. `KAFKA_INGEST_MODES` (also editable live on t
 KAFKA_INGEST_MODES=customers=upsert:customer_id,devices=upsert:_kafka_key,clicks=dedupe:event_id+ts
 ```
 
-The keys in the setting are declared on the table when it has none yet (for example when the first batch creates it); keys declared with `PUT /tables/:tableName/keys` or the console take precedence. Within a batch the last message for a key wins (first for `dedupe`). Conflicting concurrent writes are retried as in [§9.2](#92-upserts--deduplication-key-columns); a batch that still fails (including a batch with a missing or NULL key) is logged as `[Kafka Consumer Error]` and not written, as for any other failed batch.
+The keys in the setting are declared on the table when it has none yet (for example when the first batch creates it); keys declared with `PUT /tables/:tableName/keys` or the console take precedence. Within a batch the last message for a key wins (first for `dedupe`). Conflicting concurrent writes are retried as in [§9.2](#92-upserts--deduplication-key-columns); a batch that still fails (including a batch with a missing or NULL key) is logged as `[Kafka Consumer Error]` and not written. The consumer commits offsets only after a successful write. Failed or unparsable batches stay uncommitted and are retried, unless `KAFKA_DLQ_TOPIC` is set, in which case they are published to that topic and the offset is committed.
 
 Configure via environment variables in [§3.7](#37-kafka-integration).
 
 ### 10.3 SSE Subscription (`GET /kafka-subscribe/:topicName`)
 
-Subscribe to a Kafka topic in real-time via Server-Sent Events. Requires `KAFKA_BROKERS` to be set.
+Subscribe to a Kafka topic in real-time via Server-Sent Events. Requires `KAFKA_BROKERS` to be set. The caller must be able to read the lake table mapped from the topic name when that table already exists. Historic DuckDB rows are written to the SSE stream first; live Kafka messages follow. Only superusers auto-create a missing topic.
 
 ```sh
 curl -H "x-api-key: YOUR_KEY" -N \
@@ -1142,7 +1146,7 @@ A GraphQL endpoint is available at `/graphql` (`GET` and `POST`, via `graphql-ht
 
 | Query | Returns | Access |
 | :--- | :--- | :--- |
-| `tables` | Names of user tables (system tables are hidden) | Any valid API key |
+| `tables` | Names of user tables the caller can read (system tables are hidden) | Any valid API key |
 | `sql(query: String!)` | Rows of a read-only SQL query, as JSON | Same rules as `POST /query`: any SQL for superusers, table-scoped `SELECT`s for other keys ([§3.5](#35-sql-enforcement)) |
 
 ```sh
@@ -1165,7 +1169,7 @@ ichibi-lake supports graph property queries via the **DuckPGQ** community extens
 | Method | Endpoint | Description | Access |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/graphs` | Create (or replace) a named graph from table relationships | Superuser |
-| `GET` | `/graphs` | List all registered graphs with their definitions | Any valid key |
+| `GET` | `/graphs` | List registered graphs. Superusers receive full definitions; other keys receive names and timestamps only | Any valid key |
 | `DELETE` | `/graphs/:graphName` | Drop a graph and remove its registration | Superuser |
 | `POST` | `/graphs/:graphName/query` | Execute a SQL/PGQ pattern query against the graph | Superuser |
 

@@ -40,6 +40,23 @@ function quoteIdent(name, kind = 'column') {
     return `"${name}"`;
 }
 
+/**
+ * Macro column arguments are spliced into SQL. Allow identifiers, quoted
+ * identifiers, dotted names and simple expressions such as coalesce(a, b),
+ * but reject statement terminators and comment sequences.
+ */
+export function assertSafeMacroArg(arg, kind = 'macro argument') {
+    const value = String(arg ?? '').trim();
+    if (!value) throw httpError(`Empty ${kind}`);
+    if (/;|--|\/\*|\*\//.test(value)) {
+        throw httpError(`Invalid ${kind}: statement terminators and SQL comments are not allowed`);
+    }
+    if (!/^[A-Za-z0-9_."'(),\s]+$/.test(value)) {
+        throw httpError(`Invalid ${kind}: ${JSON.stringify(value)}`);
+    }
+    return value;
+}
+
 // ---------------------------------------------------------------------------
 // Request parsing
 // ---------------------------------------------------------------------------
@@ -167,7 +184,7 @@ export function expandMacros(sql, ctx) {
         requireArgs(name, args, 1, 2);
         const raw = args[1] === undefined ? 'auto' : args[1].replace(/^['"]|['"]$/g, '');
         const ms = raw === 'auto' || raw === '$__interval' ? intervalMs : Math.max(1, Math.round(parseIntervalMs(raw)));
-        return `time_bucket(INTERVAL '${ms} milliseconds', ${args[0]})`;
+        return `time_bucket(INTERVAL '${ms} milliseconds', ${assertSafeMacroArg(args[0], 'column')})`;
     };
 
     let out = String(sql);
@@ -175,11 +192,11 @@ export function expandMacros(sql, ctx) {
     out = replaceMacroCalls(out, 'timeGroup', args => bucket(args, 'timeGroup'));
     out = replaceMacroCalls(out, 'timeFilter', args => {
         requireArgs('timeFilter', args, 1);
-        return `${args[0]} BETWEEN ${sqlTimestamp(ctx.from)} AND ${sqlTimestamp(ctx.to)}`;
+        return `${assertSafeMacroArg(args[0], 'column')} BETWEEN ${sqlTimestamp(ctx.from)} AND ${sqlTimestamp(ctx.to)}`;
     });
     out = replaceMacroCalls(out, 'unixEpochFilter', args => {
         requireArgs('unixEpochFilter', args, 1);
-        return `${args[0]} BETWEEN ${Math.floor(fromMs / 1000)} AND ${Math.floor(toMs / 1000)}`;
+        return `${assertSafeMacroArg(args[0], 'column')} BETWEEN ${Math.floor(fromMs / 1000)} AND ${Math.floor(toMs / 1000)}`;
     });
     out = replaceMacroCalls(out, 'timeFrom', args => { requireArgs('timeFrom', args, 0); return sqlTimestamp(ctx.from); });
     out = replaceMacroCalls(out, 'timeTo', args => { requireArgs('timeTo', args, 0); return sqlTimestamp(ctx.to); });

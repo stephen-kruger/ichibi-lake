@@ -7,6 +7,19 @@ Notable changes to ichibi-lake, taken from the git tags through `v1.7.1.5`. The 
 ### Changed
 
 - Non-superuser reads of a table the caller cannot access now return 404 (`Table "<name>" not found`), matching a missing table, so guessed names cannot be probed. Write denials stay 403 when the caller can already read the table.
+- Kafka SSE requires read access to the mapped table, dumps historic rows before live messages, and auto-creates topics only for superusers.
+- GraphQL `{ tables }` returns only tables the caller can read. `GET /graphs` redacts definitions for non-superusers.
+- The gateway refuses the published development API key and the default Postgres password unless `ICHIBI_ALLOW_DEV_DEFAULTS=1`.
+- Kafka consumer offsets commit only after a successful ingest. Failed or unparsable batches are retried, or sent to `KAFKA_DLQ_TOPIC` when that is set.
+
+### Fixed
+
+- `GET /tables/:tableName/acl` no longer double-parses ACL key lists.
+- RBAC per-table permission cache entries are evicted immediately when a user's grants change.
+- Filesystem blob upload, download and delete stay inside `BLOBS_PATH`.
+- `PATCH /records` no longer requires an `updated` column, and PATCH/DELETE return 404 when no row matches.
+- Deactivated RBAC users are rejected even if the same key is still listed in `API_KEYS`.
+- Ingest responses report columns skipped by schema evolution.
 
 - Examples, the PM2 config, and stress-test defaults no longer point at private hosts or private API keys.
 - `package.json` name is `ichibi-lake`, the license field is MIT, and a description and keywords are set.

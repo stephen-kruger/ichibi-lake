@@ -12,6 +12,7 @@ module.exports = {
       PORT: 3000,
       // Development key from docker/.env.example. Replace it before a shared deployment.
       API_KEYS: "ICHIBI_LAKE_TEST_7a96c3e2-b1fe-4705-9064-fc1882674b13",
+      ICHIBI_ALLOW_DEV_DEFAULTS: "1",
       DUCKLAKE_PG_HOST: "0.0.0.0",
       DUCKLAKE_PG_PORT: "5432",
       DUCKLAKE_PG_USER: "postgres",
