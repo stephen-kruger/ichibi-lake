@@ -23,8 +23,6 @@ import {
     listGraphDefinitions,
     deleteGraphDefinition,
     ensureGraphMaterialized,
-    serializeSql,
-    findLakeTable,
     VARCHAR,
     BLOB,
     blobValue,
@@ -38,7 +36,15 @@ import { initRbacTables, bootstrapRbac, isValidApiKey, checkAccess, isRbacConfig
 import { assertReadOnlySql } from './sql-guard.js';
 import { ingestRows, parseIngestMode, describeIngest } from './ingest.js';
 import { initTableKeys, getTableKeys, setTableKeys, normaliseKeyList, assertKeysMatchColumns, countDuplicateKeys } from './table-keys.js';
-import { analyzeUserSql } from './sql-tables.js';
+import {
+    tableNotFoundError,
+    tableNotFoundMessage,
+    isSystemTableName,
+    assertNotSystemTable,
+    requireReadAccess,
+    hideUnreadableTable,
+    authorizeUserSql,
+} from './table-auth.js';
 import { retryOnConflict } from './conflict.js';
 import adminRouter from './rbac-api.js';
 import { createGrafanaRouter } from './grafana.js';
@@ -113,35 +119,9 @@ function requireTableAcl(tableName) {
 }
 
 /**
- * Throw a 403 error if the requesting API key is not in the table's read ACL.
- */
-// System tables ("_"-prefixed: RBAC users and their API keys, ACLs, graph
-// registry, gateway metadata) are never reachable through the table REST API,
-// whatever the caller's role. They have dedicated, superuser-only APIs.
-function isSystemTableName(name) {
-    return typeof name === 'string' && name.startsWith('_');
-}
-
-function assertNotSystemTable(tableName) {
-    if (isSystemTableName(tableName)) {
-        const err = new Error(`Table "${tableName}" not found`);
-        err.statusCode = 404;
-        throw err;
-    }
-}
-
-async function requireReadAccess(tableName, req) {
-    assertNotSystemTable(tableName);
-    const hasAccess = await checkReadAccess(tableName, req.apiKey);
-    if (!hasAccess) {
-        const err = new Error(`Access denied: no read permission for table "${tableName}"`);
-        err.statusCode = 403;
-        throw err;
-    }
-}
-
-/**
  * Throw a 403 error if the requesting API key is not in the table's write ACL.
+ * Callers who cannot read the table are handled by hideUnreadableTable on
+ * endpoints that would otherwise leak existence (404 vs 403).
  */
 async function requireWriteAccess(tableName, req) {
     assertNotSystemTable(tableName);
@@ -186,7 +166,8 @@ function ingestSummary(r) {
 // locked-down user-query instance (src/db.js). For non-superusers the query is
 // additionally parsed by DuckDB (json_serialize_sql) and every table it reads
 // is authorized with the same RBAC + ACL check as the table REST endpoints
-// (authorizeUserSql below, walker in src/sql-tables.js).
+// (authorizeUserSql in src/table-auth.js, walker in src/sql-tables.js).
+// Denied tables are reported as 404, matching a missing table.
 //
 // Property graphs (create, delete AND query) stay superuser-only: DuckPGQ's
 // GRAPH_TABLE cannot be serialized by json_serialize_sql ("Cannot serialize a
@@ -198,32 +179,6 @@ async function requireSuperuser(req) {
         const err = new Error('Forbidden: property graphs (create, delete and query) require a superuser API key.');
         err.statusCode = 403;
         throw err;
-    }
-}
-
-function accessError(message, statusCode) {
-    return Object.assign(new Error(message), { statusCode });
-}
-
-// Authorize user-supplied SQL for the caller. Superusers may run any
-// read-only SQL. Everyone else may run a single SELECT that reads only lake
-// tables they have read access to: no table functions, no other catalogs or
-// schemas, no system tables, no views. Throws a 400/403/404-tagged Error.
-async function authorizeUserSql(sql, apiKey) {
-    if (await isSuperuserKey(apiKey)) return;
-    const tables = analyzeUserSql(await serializeSql(sql));
-    for (const requested of tables) {
-        const table = await findLakeTable(requested);
-        // Also rejects replacement scans ('file.parquet') and catalog views
-        // (duckdb_tables, ...), which are not tables of ducklake.main.
-        if (!table) throw accessError(`Table "${requested}" not found`, 404);
-        if (table.name.startsWith('_')) throw accessError(`Table "${requested}" not found`, 404);
-        if (table.type !== 'BASE TABLE') {
-            throw accessError(`Access denied: "${table.name}" is a view; only tables can be queried with table-scoped SQL`, 403);
-        }
-        if (!(await checkReadAccess(table.name, apiKey))) {
-            throw accessError(`Access denied: no read permission for table "${table.name}"`, 403);
-        }
     }
 }
 
@@ -375,7 +330,7 @@ app.use(['/admin', '/graphql', '/query', '/kafka-sink', '/kafka-subscribe/:topic
 // Refuse system tables on every route with a :tableName parameter before the
 // handler runs (e.g. /upload/_rbac_users would otherwise reach the insert path).
 app.param('tableName', (req, res, next, tableName) => {
-    if (isSystemTableName(tableName)) return res.status(404).json({ success: false, error: `Table "${tableName}" not found` });
+    if (isSystemTableName(tableName)) return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
     next();
 });
 
@@ -640,7 +595,7 @@ app.get(['/tables/:tableName/blobs/:idValue/:blobColumn', '/blobs/:idValue/:blob
         assertSafeIdentifier(tableName, 'tableName');
         assertSafeIdentifier(blobColumn, 'blobColumn');
         assertSafeIdentifier(idColumn, 'idColumn');
-        await requireReadAccess(tableName, req);
+        await requireReadAccess(tableName, req.apiKey);
 
         if (USE_FILESYSTEM_BLOBS) {
             // --- Filesystem mode: read the file stored at the path in the blob column ---
@@ -886,14 +841,14 @@ app.get('/tables/:tableName/schema', async (req, res) => {
     try {
         const { tableName } = req.params;
         assertSafeIdentifier(tableName, 'tableName');
+        await requireReadAccess(tableName, req.apiKey);
         const rows = await executeWithParams(
             `SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = ?`,
             [tableName], [VARCHAR]
         );
         if (rows.length === 0) {
-            return res.status(404).json({ success: false, error: 'Table not found' });
+            return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
         }
-        await requireReadAccess(tableName, req);
         res.json({ success: true, tableName, schema: rows, keys: await getTableKeys(tableName) });
     } catch (error) {
         res.status(error.statusCode || 500).json({ success: false, error: error.message });
@@ -905,9 +860,10 @@ app.get('/tables/:tableName/acl', async (req, res) => {
     try {
         const { tableName } = req.params;
         assertSafeIdentifier(tableName, 'tableName');
+        await hideUnreadableTable(tableName, req.apiKey);
         const acl = await getTableAcl(tableName);
         if (!acl) {
-            return res.status(404).json({ success: false, error: 'Table not found' });
+            return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
         }
         await requireWriteAccess(tableName, req);
         const ownerCount = JSON.parse(acl.owner_keys || '[]').length;
@@ -934,6 +890,7 @@ app.patch('/tables/:tableName/acl', async (req, res) => {
         if (!Array.isArray(ownerKeys) || !Array.isArray(readerKeys)) {
             return res.status(400).json({ success: false, error: 'ownerKeys and readerKeys must be arrays of strings' });
         }
+        await hideUnreadableTable(tableName, req.apiKey);
         await requireWriteAccess(tableName, req);
         await updateTableAcl(tableName, ownerKeys, readerKeys);
         res.json({ success: true, message: `ACL updated for table "${tableName}"` });
@@ -948,10 +905,10 @@ app.get('/tables/:tableName/keys', async (req, res) => {
         const { tableName } = req.params;
         assertSafeIdentifier(tableName, 'tableName');
         assertNotSystemTable(tableName);
+        await requireReadAccess(tableName, req.apiKey);
         if ((await getTableColumns(tableName)).length === 0) {
-            return res.status(404).json({ success: false, error: 'Table not found' });
+            return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
         }
-        await requireReadAccess(tableName, req);
         res.json({ success: true, tableName, keys: await getTableKeys(tableName) });
     } catch (error) {
         res.status(error.statusCode || 500).json({ success: false, error: error.message });
@@ -965,12 +922,13 @@ app.put('/tables/:tableName/keys', async (req, res) => {
         assertSafeIdentifier(tableName, 'tableName');
         assertNotSystemTable(tableName);
         const keys = normaliseKeyList(req.body?.keys);
+        await hideUnreadableTable(tableName, req.apiKey);
         const rows = await executeWithParams(
             `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' AND table_name = ?`,
             [tableName], [VARCHAR]
         );
         if (rows.length === 0) {
-            return res.status(404).json({ success: false, error: 'Table not found' });
+            return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
         }
         await requireWriteAccess(tableName, req);
         assertKeysMatchColumns(tableName, keys, new Map(rows.map(r => [r.column_name, r.data_type])));
@@ -1056,11 +1014,11 @@ app.get('/tables/:tableName', async (req, res) => {
 
         // 1. Resolve column list from the cache instead of issuing a per-request
         // `SELECT * LIMIT 0` probe against the Parquet table.
+        await requireReadAccess(tableName, req.apiKey);
         const columns = await getTableColumns(tableName);
         if (!columns || columns.length === 0) {
-            return res.status(404).json({ success: false, error: 'Table not found' });
+            return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
         }
-        await requireReadAccess(tableName, req);
 
         // 2. Filters, sorting and keyset cursor
         const { where, orderBy, params, types, sortColName } = buildTableFilter(columns, query);
@@ -1109,14 +1067,14 @@ app.get('/tables/:tableName/export', async (req, res) => {
             }
         }
 
+        await requireReadAccess(tableName, req.apiKey);
         const schema = await executeWithParams(
             `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position`,
             [tableName], [VARCHAR]
         );
         if (schema.length === 0) {
-            return res.status(404).json({ success: false, error: 'Table not found' });
+            return res.status(404).json({ success: false, error: tableNotFoundMessage(tableName) });
         }
-        await requireReadAccess(tableName, req);
 
         const { where, orderBy, params, types } = buildTableFilter(schema.map(c => c.column_name), query);
         // BLOBs travel base64-encoded in the text formats, like the JSON API.
@@ -1923,12 +1881,12 @@ app.use('/grafana', createGrafanaRouter({
     listTables: readableTables,
     tableColumns: async (tableName, apiKey) => {
         assertSafeIdentifier(tableName, 'table');
-        await requireReadAccess(tableName, { apiKey });
+        await requireReadAccess(tableName, apiKey);
         const rows = await executeWithParams(
             `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position`,
             [tableName], [VARCHAR]
         );
-        if (rows.length === 0) throw Object.assign(new Error(`Table "${tableName}" not found`), { statusCode: 404 });
+        if (rows.length === 0) throw tableNotFoundError(tableName);
         return rows;
     },
     runSql: async (sql, { maxRows, signal }) => {

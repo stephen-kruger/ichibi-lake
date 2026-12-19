@@ -6,6 +6,8 @@ Notable changes to ichibi-lake, taken from the git tags through `v1.7.1.5`. The 
 
 ### Changed
 
+- Non-superuser reads of a table the caller cannot access now return 404 (`Table "<name>" not found`), matching a missing table, so guessed names cannot be probed. Write denials stay 403 when the caller can already read the table.
+
 - Examples, the PM2 config, and stress-test defaults no longer point at private hosts or private API keys.
 - `package.json` name is `ichibi-lake`, the license field is MIT, and a description and keywords are set.
 - README opens with a short overview for first-time readers, and the DuckDB pin is documented as 2.0.1.

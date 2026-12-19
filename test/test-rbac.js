@@ -19,7 +19,7 @@
  *   - Legacy backward-compat mode (API_KEYS → superuser)
  *   - Reader cannot write, writer can write (unless denied per-table)
  *   - Table-scoped SQL (/query incl. NDJSON streaming, GraphQL sql): writers
- *     and readers may SELECT the tables they can read; a denied table gets 403
+ *     and readers may SELECT the tables they can read; a denied table gets 404
  *     however it is referenced (join, subquery, CTE, UNION, quoting); system
  *     tables 404; other catalogs, table functions, writes and multiple
  *     statements are rejected. Superusers get any read-only SQL.
@@ -531,7 +531,7 @@ async function run() {
         };
 
         for (const [role, key, denied] of CASES) {
-            const deniedRe = new RegExp(`no read permission for table "${denied}"`);
+            const deniedRe = new RegExp(`Table "${denied}" not found`, 'i');
 
             await test(`${role} can SELECT an allowed table via /query`, async () => {
                 const r = await expectStatus(`SELECT id, value FROM "${T}" ORDER BY id`, key, 200);
@@ -557,7 +557,7 @@ async function run() {
                 if (r.json?.errors || !(Number(r.json?.data?.sql?.[0]?.n) > 0)) throw new Error(JSON.stringify(r.json));
             });
 
-            await test(`${role} gets 403 naming a denied table, however it is referenced`, async () => {
+            await test(`${role} gets 404 for a denied table, however it is referenced`, async () => {
                 for (const sql of [
                     `SELECT * FROM "${denied}"`,
                     `SELECT * FROM ${denied.toUpperCase()}`,
@@ -572,7 +572,7 @@ async function run() {
                     `SELECT * FROM ${T} WHERE EXISTS (SELECT 1 FROM ${denied} /* comment */)`,
                     `DESCRIBE ${denied}`,
                 ]) {
-                    await expectStatus(sql, key, 403, deniedRe);
+                    await expectStatus(sql, key, 404, deniedRe);
                 }
             });
 
@@ -581,11 +581,41 @@ async function run() {
                 if (!(Number(r.json?.rows?.[0]?.n) > 0)) throw new Error(JSON.stringify(r.json));
             });
 
-            await test(`${role} gets the 403 on NDJSON and GraphQL too (nothing streamed)`, async () => {
+            await test(`${role} gets the 404 on NDJSON and GraphQL too (nothing streamed)`, async () => {
                 const r = await query(`SELECT * FROM ${denied}`, key, 'ndjson');
-                if (r.status !== 403 || !deniedRe.test(r.json?.error || '')) throw new Error(`${r.status}: ${JSON.stringify(r.json)}`);
+                if (r.status !== 404 || !deniedRe.test(r.json?.error || '')) throw new Error(`${r.status}: ${JSON.stringify(r.json)}`);
                 const g = await gql(`SELECT * FROM ${T} WHERE id IN (SELECT id FROM ${denied})`, key);
                 if (!g.json?.errors || !deniedRe.test(g.json.errors[0]?.message || '')) throw new Error(JSON.stringify(g.json));
+            });
+
+            await test(`${role}: denied and missing tables are indistinguishable 404s`, async () => {
+                const deniedSql = await query(`SELECT * FROM ${denied}`, key);
+                const missingName = `no_such_table_${Date.now()}`;
+                const missingSql = await query(`SELECT * FROM ${missingName}`, key);
+                if (deniedSql.status !== 404 || missingSql.status !== 404) {
+                    throw new Error(`SQL status denied=${deniedSql.status} missing=${missingSql.status}`);
+                }
+                if (deniedSql.json?.error !== `Table "${denied}" not found`) {
+                    throw new Error(`denied SQL message: ${JSON.stringify(deniedSql.json)}`);
+                }
+                if (missingSql.json?.error !== `Table "${missingName}" not found`) {
+                    throw new Error(`missing SQL message: ${JSON.stringify(missingSql.json)}`);
+                }
+                for (const path of [`/tables/${denied}`, `/tables/${denied}/schema`, `/tables/${denied}/export?format=csv`]) {
+                    const deniedRest = await fetch(`${BASE_URL}${path}`, { headers: { 'x-api-key': key } });
+                    const missingRest = await fetch(`${BASE_URL}${path.replace(denied, missingName)}`, { headers: { 'x-api-key': key } });
+                    if (deniedRest.status !== 404 || missingRest.status !== 404) {
+                        throw new Error(`${path}: denied=${deniedRest.status} missing=${missingRest.status}`);
+                    }
+                    const deniedBody = await deniedRest.json().catch(() => ({}));
+                    const missingBody = await missingRest.json().catch(() => ({}));
+                    if (deniedBody.error !== `Table "${denied}" not found`) {
+                        throw new Error(`${path} denied body: ${JSON.stringify(deniedBody)}`);
+                    }
+                    if (missingBody.error !== `Table "${missingName}" not found`) {
+                        throw new Error(`${path} missing body: ${JSON.stringify(missingBody)}`);
+                    }
+                }
             });
 
             await test(`${role}: system tables are not found, other catalogs refused`, async () => {

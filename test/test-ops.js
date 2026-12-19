@@ -14,7 +14,7 @@
  *     negotiation, identical value serialisation in JSON and NDJSON
  *   - GET /tables/:tableName/export round trips for parquet, csv and ndjson,
  *     filters/sort/limit, truncation headers
- *   - RBAC on export: reader allowed, no-access key 403, system tables 404,
+ *   - RBAC on export: reader allowed, no-access key 404, system tables 404,
  *     missing key 401
  */
 
@@ -421,9 +421,15 @@ async function run() {
             assertEqual((await ndjsonLines(res)).length, 5, 'rows');
         });
 
-        await it('a key with no access gets 403', async () => {
-            const res = await fetch(exportUrl(T, { format: 'csv' }), { headers: { 'x-api-key': NOACCESS_KEY } });
-            assertEqual(res.status, 403, 'status');
+        await it('a key with no access gets 404 matching a missing table', async () => {
+            const denied = await fetch(exportUrl(T, { format: 'csv' }), { headers: { 'x-api-key': NOACCESS_KEY } });
+            const missing = await fetch(exportUrl('no_such_table_xyz', { format: 'csv' }), { headers: { 'x-api-key': NOACCESS_KEY } });
+            assertEqual(denied.status, 404, 'denied status');
+            assertEqual(missing.status, 404, 'missing status');
+            const deniedBody = await denied.json().catch(() => ({}));
+            const missingBody = await missing.json().catch(() => ({}));
+            assertEqual(Boolean(deniedBody.error && /not found/i.test(deniedBody.error)), true, 'denied message');
+            assertEqual(Boolean(missingBody.error && /not found/i.test(missingBody.error)), true, 'missing message');
         });
 
         await it('system tables are 404 even for a superuser', async () => {
