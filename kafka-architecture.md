@@ -27,7 +27,7 @@ A **producer layer** (`src/kafka-producer.js`) can publish table rows to Kafka. 
 | `KAFKA_TOPIC_REGEX` | `.*` | Regex to match topics to subscribe to |
 | `KAFKA_BATCH_SIZE` | `100` | Messages per batch flush |
 | `KAFKA_BATCH_TIMEOUT_MS` | `5000` | Max wait before flushing a batch |
-| `KAFKA_METADATA_MAX_AGE_MS` | `10000` | How often kafkajs refreshes cluster metadata. Also controls how quickly the regex-subscribed consumer picks up newly-created topics (kafkajs default is 5 minutes). |
+| `KAFKA_METADATA_MAX_AGE_MS` | `10000` | How often kafkajs refreshes cluster metadata, and how often the gateway lists topics. kafkajs resolves a regex subscription only once, so when a new topic matches, the consumer rejoins the group with the new topic list. |
 
 ### 2. SSE Subscription Endpoint (`GET /kafka-subscribe/:topicName`)
 

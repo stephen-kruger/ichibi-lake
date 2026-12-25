@@ -299,10 +299,10 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `KAFKA_TOPIC_REGEX` | `.*` | Regex to match topics for auto-ingestion |
 | `KAFKA_BATCH_SIZE` | `100` | Max messages per consumer batch (also caps the producer's messages per batch) |
 | `KAFKA_BATCH_TIMEOUT_MS` | `5000` | Max wait to complete a batch (ms) |
-| `KAFKA_METADATA_MAX_AGE_MS` | `10000` | Metadata refresh interval (ms) |
+| `KAFKA_METADATA_MAX_AGE_MS` | `10000` | Metadata refresh interval (ms); also how often the consumer looks for new topics |
 | `KAFKA_INGEST_MODES` | — | Per-topic ingestion mode: comma-separated `topic=append\|upsert\|dedupe[:key1+key2]`, `*` for all other topics (e.g. `customers=upsert:customer_id,*=append`). Editable live in the console. See [§10.2](#102-internal-background-consumer). |
-| `KAFKA_FROM_BEGINNING` | unset (`false`) | When `1`/`true`, a new consumer group reads existing topic history. Default `false` matches Kafka's usual "only new messages" behaviour for a fresh group. |
-| `KAFKA_DLQ_TOPIC` | — | Optional dead-letter topic. When set, unparsable messages and batches that fail ingest are published there and the source offset is committed. When unset, those offsets stay uncommitted and the consumer retries. |
+| `KAFKA_FROM_BEGINNING` | unset (`false`) | When `1`/`true`, a new consumer group reads existing topic history. Default `false` matches Kafka's usual "only new messages" behaviour for a fresh group. Topics created while the gateway runs are always read from their first message. |
+| `KAFKA_DLQ_TOPIC` | — | Optional dead-letter topic. When set, a notice (reason, partition, offset, error; not the message itself) is published there for unparsable messages and for batches that fail ingest, and the source offset is committed. The topic itself is never ingested. When unset, batches that fail ingest stay uncommitted and are retried. Unparsable messages (not JSON) are always skipped and logged with their offset, so they cannot block other messages. |
 
 **Producer / SSE:**
 
