@@ -1,4 +1,5 @@
 import { Kafka } from 'kafkajs';
+import './kafkajs-patch.js';
 import { recordKafkaLag } from './metrics.js';
 import { ensureTableAcl } from './acl.js';
 import { ingestRows, describeIngest, INGEST_MODES } from './ingest.js';

@@ -250,6 +250,7 @@ log.retention.hours=${KAFKA_LOG_RETENTION_HOURS:-48}
 log.retention.bytes=${KAFKA_LOG_RETENTION_BYTES:-1073741824}
 log.segment.bytes=${KAFKA_LOG_SEGMENT_BYTES:-268435456}
 log.retention.check.interval.ms=${KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS:-60000}
+metadata.max.idle.interval.ms=${KAFKA_METADATA_MAX_IDLE_INTERVAL_MS:-5000}
 EOF
     chown kafka "$kconf"
     if [ ! -s "$kdata/meta.properties" ]; then

@@ -323,6 +323,7 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `KAFKA_LOG_RETENTION_BYTES` | `1073741824` | Kafka log retention in bytes per partition |
 | `KAFKA_LOG_SEGMENT_BYTES` | `268435456` | Kafka segment size before roll |
 | `KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS` | `60000` | Kafka retention check interval |
+| `KAFKA_METADATA_MAX_IDLE_INTERVAL_MS` | `5000` | How often the idle Kafka controller writes a no-op record (lower = more idle CPU) |
 | `GRAFANA_API_KEY` | *(development key)* | Gateway API key the bundled Grafana queries with (`grafana` profile, [§16.5](#165-bundled-grafana-compose-profile)); use a `reader` key |
 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / `change-me-grafana` | Bundled Grafana's admin login, applied when its data volume is first created |
 | `GRAFANA_PORT` / `GRAFANA_BIND_ADDRESS` | `3001` / `127.0.0.1` | Host port and interface of the bundled Grafana UI |
