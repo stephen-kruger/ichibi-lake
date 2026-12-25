@@ -1,4 +1,4 @@
-# ichibi-lake Gateway v1.7.1.8
+# ichibi-lake Gateway v1.7.1.9
 
 [![CI](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml/badge.svg)](https://github.com/stephen-kruger/ichibi-lake/actions/workflows/ci.yml)
 
@@ -299,10 +299,10 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `KAFKA_TOPIC_REGEX` | `.*` | Regex to match topics for auto-ingestion |
 | `KAFKA_BATCH_SIZE` | `100` | Max messages per consumer batch (also caps the producer's messages per batch) |
 | `KAFKA_BATCH_TIMEOUT_MS` | `5000` | Max wait to complete a batch (ms) |
-| `KAFKA_METADATA_MAX_AGE_MS` | `10000` | Metadata refresh interval (ms) |
+| `KAFKA_METADATA_MAX_AGE_MS` | `10000` | Metadata refresh interval (ms); also how often the consumer looks for new topics |
 | `KAFKA_INGEST_MODES` | — | Per-topic ingestion mode: comma-separated `topic=append\|upsert\|dedupe[:key1+key2]`, `*` for all other topics (e.g. `customers=upsert:customer_id,*=append`). Editable live in the console. See [§10.2](#102-internal-background-consumer). |
-| `KAFKA_FROM_BEGINNING` | unset (`false`) | When `1`/`true`, a new consumer group reads existing topic history. Default `false` matches Kafka's usual "only new messages" behaviour for a fresh group. |
-| `KAFKA_DLQ_TOPIC` | — | Optional dead-letter topic. When set, unparsable messages and batches that fail ingest are published there and the source offset is committed. When unset, those offsets stay uncommitted and the consumer retries. |
+| `KAFKA_FROM_BEGINNING` | unset (`false`) | When `1`/`true`, a new consumer group reads existing topic history. Default `false` matches Kafka's usual "only new messages" behaviour for a fresh group. Topics created while the gateway runs are always read from their first message. |
+| `KAFKA_DLQ_TOPIC` | — | Optional dead-letter topic. When set, a notice (reason, partition, offset, error; not the message itself) is published there for unparsable messages and for batches that fail ingest, and the source offset is committed. The topic itself is never ingested. When unset, batches that fail ingest stay uncommitted and are retried. Unparsable messages (not JSON) are always skipped and logged with their offset, so they cannot block other messages. |
 
 **Producer / SSE:**
 
@@ -323,6 +323,7 @@ Layers 2 to 4 apply to every key, superusers included, on top of layer 1.
 | `KAFKA_LOG_RETENTION_BYTES` | `1073741824` | Kafka log retention in bytes per partition |
 | `KAFKA_LOG_SEGMENT_BYTES` | `268435456` | Kafka segment size before roll |
 | `KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS` | `60000` | Kafka retention check interval |
+| `KAFKA_METADATA_MAX_IDLE_INTERVAL_MS` | `5000` | How often the idle Kafka controller writes a no-op record (lower = more idle CPU) |
 | `GRAFANA_API_KEY` | *(development key)* | Gateway API key the bundled Grafana queries with (`grafana` profile, [§16.5](#165-bundled-grafana-compose-profile)); use a `reader` key |
 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / `change-me-grafana` | Bundled Grafana's admin login, applied when its data volume is first created |
 | `GRAFANA_PORT` / `GRAFANA_BIND_ADDRESS` | `3001` / `127.0.0.1` | Host port and interface of the bundled Grafana UI |
@@ -559,7 +560,7 @@ The image is **self-contained**: besides the gateway it bundles Postgres 18 (the
 | Tag | Published for |
 | :--- | :--- |
 | `ghcr.io/stephen-kruger/ichibi-lake:latest` | the latest commit on `main` |
-| `ghcr.io/stephen-kruger/ichibi-lake:1.7.1.8` | the git tag `v1.7.1.8` (releases) |
+| `ghcr.io/stephen-kruger/ichibi-lake:1.7.1.9` | the git tag `v1.7.1.9` (releases) |
 | `ghcr.io/stephen-kruger/ichibi-lake:sha-<commit>` | every published commit |
 
 **Standalone.** Mount a volume at `/data`: lake files, blobs, console storage settings, Postgres and Kafka all live there.

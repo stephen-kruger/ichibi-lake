@@ -67,21 +67,6 @@ import { buildSchema } from 'graphql';
 // Support BigInt serialization in JSON
 BigInt.prototype.toJSON = function () { return this.toString(); };
 
-// Silence a benign, noisy warning from kafkajs. Its RequestQueue computes
-// `throttledUntil - Date.now()` (RequestQueue.scheduleCheckPendingRequests);
-// when not throttled and the pending queue is empty this is a large negative
-// number passed straight to setTimeout, which Node clamps to 1ms and reports as
-// a TimeoutNegativeWarning on every fulfilled request. We drop only that exact
-// kafkajs-originated warning and let every other process warning through.
-const _originalEmitWarning = process.emitWarning.bind(process);
-process.emitWarning = (warning, ...args) => {
-    const type = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].type);
-    if (type === 'TimeoutNegativeWarning' && (new Error().stack || '').includes('kafkajs')) {
-        return;
-    }
-    return _originalEmitWarning(warning, ...args);
-};
-
 const app = express();
 const port = process.env.PORT || 3000;
 
@@ -1678,6 +1663,7 @@ app.get('/kafka-subscribe/:topicName', async (req, res) => {
     req.on('close', cleanup);
 
     (async () => {
+        let sseConsumer = null;
         try {
             admin = kafka.admin();
             await admin.connect();
@@ -1703,7 +1689,15 @@ app.get('/kafka-subscribe/:topicName', async (req, res) => {
             admin = null;
             if (cancelled) return cleanup();
 
-            consumer = kafka.consumer({ groupId, sessionTimeout: 10000, heartbeatInterval: 3000 });
+            // Disconnecting while kafkajs is still joining the group makes it
+            // report a crash and restart itself 500 ms later, after cleanup()
+            // is done: the consumer would then run forever without a client.
+            // (`retries` is the kafkajs default.)
+            sseConsumer = kafka.consumer({
+                groupId, sessionTimeout: 10000, heartbeatInterval: 3000,
+                retry: { retries: 5, restartOnFailure: async () => !cancelled },
+            });
+            consumer = sseConsumer;
             await consumer.connect();
             if (cancelled) return cleanup();
 
@@ -1769,6 +1763,10 @@ app.get('/kafka-subscribe/:topicName', async (req, res) => {
                 try { res.end(); } catch { /* ignore */ }
             }
             await cleanup();
+        } finally {
+            // When the client left during connect() or run(), cleanup()'s
+            // disconnect came too early to stop what those went on to start.
+            if (cancelled) await sseConsumer?.disconnect().catch(() => {});
         }
     })();
 });

@@ -1,4 +1,5 @@
 import { Kafka, CompressionTypes } from 'kafkajs';
+import './kafkajs-patch.js';
 import { withConnection, VARCHAR, TIMESTAMP, TIMESTAMPTZ, TIMESTAMP_S, TIMESTAMP_MS, TIMESTAMP_NS, DATE } from './db.js';
 import { sanitizeTableName } from './kafka-names.js';
 
